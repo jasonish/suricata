@@ -9945,3 +9945,21 @@ cases distinct from the fixed case count. The 55-case repeat list
 had SHA-256 f7099c32a55212977d2c923ab2b815e20d2e3aaffa22169c1e6249596e7302d8.
 The separate survey and installed measurements, including the lower
 rate on one UDP sample, are in engine/COMPATIBILITY.md.
+
+### SSH delivery on protocol change and worker shutdown · 2026-12-30
+
+The two NEWKEYS packets have independent alert limits. Keep alerts,
+frames and traces together through each delivery. In full mode with a
+frame consumer, keep accepting the opaque trailing bytes for the stream
+and last record after the metadata parser has stopped. Frame storage
+and segment retention can therefore increase in this mode, subject to
+the frame and reassembly limits. A reset can still deliver acknowledged
+data on the wire. A late ACK cannot replay that record. A FIN on its
+own does not slide an empty raw window past the data edge.
+
+Checked six SSH captures, including VXLAN, framing, protocol, raw and
+packet rules, 90 profiles without detection and all three handling
+modes. The 378 new comparisons had 153 fixes and no regressions in
+target/rg23stage4070.log, with 7,613 cases total. Root tests and strict
+Clippy passed. The earlier b90d050d3d CONNECT counter discrepancy also
+reproduced on this binary and is tracked separately.

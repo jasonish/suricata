@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 7,235 cases in
+then replays the 7,613 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -556,6 +556,9 @@ transaction output with and without alerts, passive and inline inspection.
 The 384 TLS shutdown and frame comparisons include passive flow drops,
 inline verdicts, a full frame list, repeated TLS output types and TCP
 stream state around FIN and RST, with packet and timeout counters.
+SSH frame delivery has 378 comparisons across six captures. Check
+NEWKEYS and timeout ordering, full mode, bypass and track-only handling,
+raw and packet signatures, inspection with detection disabled and FIN.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

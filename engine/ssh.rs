@@ -249,6 +249,8 @@ impl State {
         self.sides.iter().any(|s| s.failure.is_some())
     }
 
+    pub(crate) fn full_frames(&self) -> bool { self.full && self.framing && self.encrypted() }
+
     pub(crate) fn request_closes(&self) -> bool {
         self.full && !self.logged && self.encrypted() && self.eof == [false, true]
     }
@@ -264,8 +266,20 @@ impl State {
 pub(crate) fn eof(flow: &mut Flow, dir: usize, number: Option<u64>, output: &mut impl Sink) -> io::Result<()> {
     let Some(state) = flow.ssh.as_mut().filter(|s| s.full && s.encrypted()) else { return Ok(()) };
     state.eof[dir] = true;
-    if state.eof[1 - dir] { flush(flow, number, output)?; }
+    if state.eof[1 - dir] && (number.is_some() || !state.framing) { flush(flow, number, output)?; }
     Ok(())
+}
+
+pub(crate) fn timeout(flow: &mut Flow, dir: usize, rules: Selection<'_>, counts: &mut Stats,
+        output: &mut impl Sink, inspection: &mut crate::driver::Inspection) -> io::Result<()> {
+    if dir == 0 && flow.ssh.as_ref().is_some_and(|s| s.request_closes() && s.framing) {
+        // The inline response already reached EOF on the wire. Finish
+        // this packet's frames before retiring the only transaction.
+        process(flow, (dir, None, None), rules, None, counts, output, inspection)?;
+        deliver(flow, dir, None, rules, counts, output, inspection)?;
+        flush(flow, None, output)?;
+    }
+    eof(flow, dir, None, output)
 }
 
 pub fn flush(flow: &mut Flow, number: Option<u64>, output: &mut impl Sink) -> io::Result<()> {
@@ -302,7 +316,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     state.packet_drop = false;
     state.hassh |= replay.hassh || rules.ssh().any(|(_, r)| r.hassh());
     if !state.stopped() && (!state.sides[dir].done ||
-            state.framing && !replay.inline && !state.detect_end && state.sides[dir].new_keys) {
+            state.framing && (state.full || !replay.inline) && !state.detect_end && state.sides[dir].new_keys) {
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         stream.observe("ssh", replay, rules.rules);
         stream.accept_delivery(flow.raw.as_deref(), dir, packet, share && !state.framing);
@@ -336,51 +350,39 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         let wire = std::mem::take(&mut flow.app_alerts);
         let inspect_packets = rules.packet_app(crate::app_proto::App::Ssh) || flow.raw.is_some() ||
             rules.rules.iter().any(Rule::protocol_flush);
-        if inspect_packets {
-            // A passive transaction with raw tests still has to inspect
-            // both acknowledged windows after the stream cursors advance.
-            let pending_raw = !replay.inline && rules.ssh().any(|(_, r)| r.transaction_payload());
-            for direction in [first, !first] {
-                if output.tcp_trace_enabled() {
-                    crate::driver::trace_change(flow, direction, direction != first, flow.end, output)?;
-                }
+        let framing = flow.ssh.as_ref().unwrap().framing;
+        // A passive transaction with raw tests still needs both
+        // acknowledged windows before the transaction can retire.
+        let pending_raw = inspect_packets && !replay.inline &&
+            rules.ssh().any(|(_, r)| r.transaction_payload());
+        // NEWKEYS ends inspection on two synthetic packets. Keep each
+        // packet's alerts, frames and trace together through delivery.
+        // Its decision cannot apply to the triggering wire ACK.
+        let prior = flow.packet_action.take();
+        for direction in [first, !first] {
+            let side = usize::from(direction);
+            if output.tcp_trace_enabled() {
+                crate::driver::trace_change(flow, direction, direction != first, flow.end, output)?;
+            }
+            flow.app_alerts = Default::default();
+            if inspect_packets {
                 flow.protocol_switching = true;
                 crate::stream::protocol_flush(flow, direction, rules, counts, output)?;
                 inspection.protocol_flush(flow, direction, rules.rules, replay.guess_tx, counts, output)?;
-                if !deferred && !pending_raw && !flow.ssh.as_ref().unwrap().framing { flush(flow, None, output)?; }
-                output.complete_packet()?;
-                flow.app_alerts = Default::default();
                 flow.protocol_switching = false;
+                if !deferred && !pending_raw && !framing { flush(flow, None, output)?; }
             }
-        }
-        if !replay.inline {
-            for side in 0..2 {
-                if crate::stream::segments::track_ssh(flow, side) {
-                    crate::stream::segments::prune(flow, side, replay);
-                }
-            }
-        }
-        // NEWKEYS ends inspection on two synthetic packets. A packet
-        // decision on either one does not apply to the wire ACK.
-        let prior = flow.packet_action.take();
-        let first = usize::from(first);
-        for side in [first, 1 - first] {
-            // Without packet rules this is the only directional
-            // delivery. Keep the trace in its own logger queue.
-            if !inspect_packets && output.tcp_trace_enabled() {
-                crate::driver::trace_change(flow, side == 1, side != first, flow.end, output)?;
-            }
-            flow.app_alerts = Default::default();
-            // The inline parser has already inspected the side that
-            // supplied NEWKEYS on the wire packet.
-            if !replay.inline || side != first {
+            // The inline parser already inspected the direction
+            // that supplied NEWKEYS on the wire packet.
+            if !replay.inline || direction != first {
                 hook_alerts(flow, side, None, rules, counts, output, inspection)?;
             }
             deliver(flow, side, None, rules, counts, output, inspection)?;
-            // The first synthetic packet logs its frames, then
-            // finishes the transaction before the other direction.
-            if !deferred { flush(flow, None, output)?; }
+            if !deferred && (!pending_raw || direction != first) { flush(flow, None, output)?; }
             output.complete_packet()?;
+            if !replay.inline && crate::stream::segments::track_ssh(flow, side) {
+                crate::stream::segments::prune(flow, side, replay);
+            }
             flow.packet_action = None;
             flow.ssh.as_mut().unwrap().packet_drop = false;
         }
@@ -447,7 +449,8 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
               inspection: &mut crate::driver::Inspection, inline: bool) -> io::Result<()> {
     let Some(state) = flow.ssh.as_mut() else { return Ok(()) };
     state.hook_eof = true;
-    let logged = state.logged;
+    let full_frames = state.full_frames();
+    let logged = state.logged && !full_frames;
     if let Some(dir) = state.empty_stream.take() {
         let frame = crate::frames::Frame { id: 1, kind: "stream", length: 0, offset: 0,
             bytes: &[], complete: false, tx: None };
@@ -464,7 +467,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             deliver(flow, dir, None, rules, counts, output, inspection)?;
         }
         hook_alerts(flow, dir, None, rules, counts, output, inspection)?;
-        if dir == 0 && flow.ssh.as_ref().unwrap().framing { output.complete_packet()?; }
+        if dir == 0 && !full_frames && flow.ssh.as_ref().unwrap().framing { output.complete_packet()?; }
     }
     flush(flow, None, output)
 }
@@ -494,7 +497,7 @@ fn hook_alerts(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selectio
     Ok(())
 }
 
-fn log_records(flow: &mut Flow, dir: usize, number: Option<u64>, output: &mut impl Sink) -> io::Result<()> {
+pub(crate) fn log_records(flow: &mut Flow, dir: usize, number: Option<u64>, output: &mut impl Sink) -> io::Result<()> {
     let state = flow.ssh.as_mut().unwrap();
     if !state.framing { return Ok(()) }
     let mut records = std::mem::take(&mut state.records[dir]);
@@ -599,7 +602,7 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
     let state = flow.ssh.as_mut().unwrap();
     if state.stopped() { return Ok(()) }
     let side = &mut state.sides[inspect];
-    if side.done { return Ok(()) }
+    if side.done && !(state.full && state.framing && side.new_keys) { return Ok(()) }
     let was_long = side.long_banner;
     let banner_pending = side.progress() == 0;
     let hits = &mut state.pending[inspect];
@@ -638,7 +641,7 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
             if state.framing {
                 if let Some((index, pos)) = side.partial.take() {
                     records.open(index, base + pos as u64, &bytes[pos..], enabled, mask);
-                } else if side.new_keys && end != 0 && used >= end + 6 {
+                } else if side.new_keys && (end != 0 || state.full) && used >= end + 6 {
                     records.open(side.records, base + end as u64, &bytes[end..used], enabled, mask);
                 }
                 // HASSH requests the whole KEXINIT body after the

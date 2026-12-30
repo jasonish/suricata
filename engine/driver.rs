@@ -1654,12 +1654,12 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                     output.raw(&flow, rule, reverse, None, None)?;
                 }
             }
-            if flow.ssh.is_some() { crate::ssh::eof(&mut flow, dir, None, output)?; }
+            if flow.ssh.is_some() { crate::ssh::timeout(&mut flow, dir, selected, counts, output, &mut Inspection::finish(hosts))?; }
             if flow.action.is_some() || flow.passive_drop { break }
         }
     }
     if ssh_reply_trace {
-        if !protocol_packets { crate::ssh::eof(&mut flow, 0, None, output)?; }
+        if !protocol_packets { crate::ssh::timeout(&mut flow, 0, selected, counts, output, &mut Inspection::finish(hosts))?; }
         trace_timeout(&mut flow, 1, true, output)?;
     }
     if let Some(fw) = firewall { fw.finish(&mut flow, counts, output)?; }
@@ -4572,9 +4572,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         !flow.ftp.as_ref().is_some_and(|ftp| (inline && flow.session.previous == Some("closed")) ||
                             (!*reverse && ftp.pending_probe)) &&
                         flow.pgsql.as_ref().is_none_or(|s| flow.tcp_state == "closed" && s.identified(0)) &&
-                        crate::frames::closes(flow, &packet) {
+                        crate::frames::closes(flow, &packet) &&
+                        !(flow.session.previous == Some("closed") && flow.ssh.as_ref().is_some_and(|s| s.full_frames())) {
                     crate::frames::emit_stream(flow, usize::from(*reverse), crate::frames::End::Ack(counts.packets),
                         rules, &mut counts, output)?;
+                    if !inline && packet.header[13] & 4 != 0 && flow.ssh.as_ref().is_some_and(|s| s.full_frames()) {
+                        crate::ssh::log_records(flow, usize::from(*reverse), Some(counts.packets), output)?;
+                    }
                 } else if packet.proto == Protocol::Tcp && (replay.log_frames || budget.has_frame_rules()) {
                     crate::frames::implicit_packet(flow, usize::from(*reverse), rules, &mut counts, output)?;
                 }

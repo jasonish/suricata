@@ -763,9 +763,11 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // The raw queue may retain history for inline retransmissions
     // beyond the raw inspection cursor. It cannot delay the application
     // when no raw inspection was requested.
-    // Once the application releases a track-only SSH session, the
-    // remaining raw direction advances by the full ACK, including FIN.
-    let Some(mut edge) = (if ssh_done { Some(ack) } else { flow.progress[dir].prune_edge(ack) })
+    // A raw pass on buffered data after SSH inspection ends can
+    // advance by the complete ACK, including FIN. The FIN alone
+    // cannot move an already empty reassembly window.
+    let ssh_data = ssh_done && flow.session.segments.as_ref().is_some_and(|s| s.retained_length(dir) != 0);
+    let Some(mut edge) = (if ssh_data { Some(ack) } else { flow.progress[dir].prune_edge(ack) })
         else { return };
     // Encryption can start in just one direction. The peer can
     // still be waiting for a complete record before advancing.

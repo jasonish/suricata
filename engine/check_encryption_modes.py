@@ -201,6 +201,33 @@ def close_cases(root, tests):
                         yield f"tls-{label}-{index}-{group}-{log}-{int(inline)}", args, *COUNTERS
 
 
+def ssh_delivery_cases(root, tests):
+    """Track frame order across NEWKEYS, FIN, reset and worker EOF."""
+    opts = ["-k", "none", "--no-random", "--init-errors-fatal", "--set", "decoder.vxlan.enabled=true"]
+    captures = ("vxlan-decoder-03", "ssh-hassh", "ssh-newkeys", "ssh-hassh-reassembled",
+                "bypass-ssh-enabled", "ssh-frames")
+    groups = ("", "alert ssh any any -> any any (sid:1;)\n",
+              "alert tcp any any -> any any (flow:established; sid:1;)\n",
+              'alert tcp any any -> any any (flow:only_stream; content:"SSH"; sid:1;)\n')
+    outputs = ("{stream: {all: yes}}, ", "frame, {stream: {all: yes}}, ")
+    profiles = [("wire-ssh", captures, groups, outputs, opts),
+                ("nodetect-ssh", captures[:-1], ("",), ("", *outputs), opts + ["--disable-detection"])]
+    for label, cases, declarations, logs, options in profiles:
+        for index, case in enumerate(cases):
+            shutil.copyfile(capture_path((tests / case).resolve()), root / "test.pcap")
+            for group, rules in enumerate(declarations):
+                (root / "test.rules").write_text(rules)
+                prefix = f"{label}-{index}-{group}" if len(declarations) > 1 else f"{label}-{index}"
+                for log, extra in enumerate(logs):
+                    (root / "test.yaml").write_text(CONFIG.replace("alert, flow,", f"alert, {extra}flow,"))
+                    for m, mode in enumerate(("track-only", "full", "bypass")):
+                        for ips in (0, 1):
+                            args = options + ["--set", "app-layer.protocols.ssh.encryption-handling=" + mode]
+                            if ips:
+                                args.append("--simulate-ips")
+                            yield f"{prefix}-{log}-{m}-{ips}", args, *COUNTERS
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()
     print(root, flush=True)

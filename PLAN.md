@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · SSH delivery on protocol change and worker shutdown
+
+- Complete each NEWKEYS delivery before starting the next direction.
+  Full mode frame consumers can retain a pending record after NEWKEYS.
+  A request timeout can retire the transaction before the response trace.
+  Do not advance an empty raw stream over a FIN.
+- The optimized SSH candidate matched all 7,613 fixed cases with 153
+  gains against b90d050d3d. A separate CONNECT-frames replay exposed a
+  TLS descriptor count regression present since b90d050d3d.
+
 ### 2026-12-30 · Pinned installation and stock survey at dfb72c04a2
 
 - Clean Cargo archive, installation, migrated plugins and clients,

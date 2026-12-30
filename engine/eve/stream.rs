@@ -242,6 +242,7 @@ fn side(t: Trace, dir: usize) -> Value {
         .and_then(|w| w.diagnostics(dir, release));
     let (base, storage) = retained.unwrap_or((base.wrapping_add(consumed), storage));
     let base = if timeout && previous && ssh_end && raw.is_some_and(|r| !r.inline()) &&
+            flow.session.segments.as_ref().is_some_and(|s| s.retained_length(dir) != 0) &&
             storage.count == 0 && peer.last_ack() == Some(base.wrapping_add(1)) && flow.flags[dir] & 1 != 0 {
         base.wrapping_add(1)
     } else { base };
