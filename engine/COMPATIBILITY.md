@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `6cfcf36406` (v4088) builds without the retired C engine,
+The clean distribution at `5e882fbdc3` (v4114) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,341 tests ran, including
-4,546 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,343 tests ran, including
+4,548 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 198,446 Rust lines, 241 C and header lines and
+The source audit counted 198,706 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean4088.log`, `target/release4088.log` and `target/embed4088.log`
+See `target/clean4114.log`, `target/release4114.log` and `target/embed4114.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -282,6 +282,7 @@ done
 | dfb72c04a2 | v4058 | 1,263,908 | 155 | 55 | 17 | 38 |
 | 8d98a61ecf | v4072 | 1,263,906 | 156 | 59 | 19 | 40 |
 | 6cfcf36406 | v4088 | 1,263,907 | 153 | 55 | 17 | 38 |
+| 5e882fbdc3 | v4114 | 1,263,911 | 160 | 59 | 22 | 37 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -683,6 +684,26 @@ comparison passed 324 TLS and 363 LDAP profiles including ldap-starttls.
 An earlier pass on that policy had a different C alert count. See
 target/hr88-transaction_hooks.log and the notes in ACCEPTANCE.md.
 The packet and service swap guests passed in target/vm4088-{unit,capture}.log.
+
+At 5e882fbdc3 the same 3,375 stock tests passed with 96 skips.
+The Rust run produced 1,263,911 non-stats records against 1,263,910
+on C. Of 160 strict differences, 59 remained after projection. Of
+these, 22 matched an entire C result and 37 remain open. Of the
+open cases 23 differed on flow end reason. The final stats audit
+flagged 2,243 of 2,400 pairs across 35 fields. See
+target/{audit,stats,var}stock4114.json and target/pooled4114.json.
+
+Four previously matching cases differed from the stock C run.
+All four matched fresh C repeats. Out of 12 runs, datasets-pcrexform
+matched four, detection_filter-distinct-dstport seven,
+detection_filter-distinct-srcport eight and FTP rule type 112 one.
+The other 55 cases had 24 C samples. Each of the 59 matched the
+application counters in at least one run. That alone cannot clear
+a record difference. The filter list in target/reviewed4114.txt has
+SHA-256 dcbd178ce5ab0a605ed46b9d87ea5c676c4f6e4b855d46bdef4230449fcfe7da.
+See target/changes4114.json and target/historicalLoss4114.json.
+The packet guest and systemd rollback checks both passed in
+target/vm4114-{capture,unit}.log.
 
 ## Installed binary swap
 

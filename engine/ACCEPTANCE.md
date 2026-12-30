@@ -10142,3 +10142,40 @@ target/stock4088rust.log and the evidence in COMPATIBILITY.md.
   covering 1,314,784 records. The prior C samples in target/seg3732.log
   also varied on that flow. Keep both outcomes in
   target/paired4088-{after-stream,segment-repeat}.log.
+
+### Release checks at 5e882fbdc3 and optional fingerprints · 2026-12-30
+
+- Clean application 5e882fbdc3, Linux x86_64 and default build
+  features as in COMPATIBILITY.md. All 5,343 tests in the Cargo
+  inventory passed including 4,548 engine tests. All 2,834 C test
+  registrations were accounted for. The installation passed migrated
+  plugin and library checks. The service swap used the original unit
+  and delivered 24 packets, 704 bytes, 16 alerts, two flows and four
+  control replies per stage. The second isolated guest passed the
+  AF_PACKET, XDP, AF_XDP and NFQUEUE checks. See target/clean4114.log,
+  target/release4114.log, target/embed4114.log and target/vm4114-*.log.
+- The stock comparison kept 37 differences open, including 23 with
+  differing flow reasons. Each of the 59 reviewed cases passed on
+  both builds at default and single threading. Four cases matched
+  6cfcf36406 against the original C run and differed at 5e882fbdc3.
+  All matched further complete C runs. Details in COMPATIBILITY.md.
+- A Debian 13 i686 build of 5e882fbdc3 compiled, then the embedded
+  repeated startup test tried to write log files under the read-only
+  source mount. With only the 4597a506ee test fix, all 5,340 tests
+  passed. The 32-bit build omitted the optional libunwind and libxdp
+  checks. The release and tests ran in a rootless container with the
+  source and toolchain mounted read-only and networking disabled.
+  See target/i6864114{b,c}.log.
+- At 5e882fbdc3 a minimal Cargo workspace build still reported both
+  JA3 and JA4. The dependency from suricata-embed requested engine
+  defaults. After 45bdf2548e only explicitly selected fingerprints
+  remain, with both on by default. Checked 1699232e2e in three more
+  reference builds using each combination of --disable-ja3 and
+  --disable-ja4, rustc 1.101.0 and release without ASAN. Keep the
+  original full reference for the fourth. See target/c4114-*-info.log.
+  The four comparisons covered 100 feature lists, 1,080 declarations
+  and 80 ordered TLS and QUIC replays. See target/fpaired4115-*c.log.
+  The optimized default run also passed 189 inferred declarations,
+  156 alerts and 49 paired rule forms over eight protocols. See
+  target/tf4117-*.log. Detailed checks and startup message handling
+  are in CI.md.

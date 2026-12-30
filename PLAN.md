@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Archive 6cfcf36406 passed 5,341 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 153 strict differences, 55 remained after projection and 17 matched a complete C repeat. The later 5e882fbdc3 upgrade and frame change passed all 9,143 fixed comparisons. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
+| Last result | Archive 5e882fbdc3 passed 5,343 Cargo tests, installation, migrated clients, systemd swap and rollback, guest packet checks and 9,143 fixed comparisons. Rust passed 3,375 stock tests with 96 skips. Of 160 strict differences, 59 remained after projection and 22 matched a complete C repeat. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,18 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-30 · Release checks at 5e882fbdc3 and optional fingerprints
+
+- The clean release passed 5,343 Cargo tests, static and shared
+  clients, plugins, a systemd swap and rollback and packet delivery
+  in diskless Linux guests. 3,375 stock tests passed and 96 skipped.
+  Of 59 projected differences, 22 matched a complete C repeat.
+- 4597a506ee directs embedded test logs to the temporary filesystem.
+  Debian 13 i686 passed 5,340 tests with read-only source.
+- 45bdf2548e fixes Cargo feature unification in the embedded library,
+  build labels, feature registration, rule loading and TLS output.
+  Check optional fingerprints and debug settings in the Linux matrix.
 
 ### 2026-12-30 · Scoped upgrade actions, SMB cleanup and signal settings
 
