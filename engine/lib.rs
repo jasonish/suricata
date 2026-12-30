@@ -864,6 +864,7 @@ where
             config_test: args.test && !args.engine_analysis, keywords: &packet_keywords };
         let mut reports = vec![rules::Report::default()];
         let mut rules = Vec::new();
+        let mut supplied = false;
         if load_regular && (args.test || tunnels::use_default(&config)) {
             let base = features.as_ref().unwrap_or(&config);
             let replacement = args.config.as_deref().filter(|_| reload).map(|path| {
@@ -874,12 +875,14 @@ where
             let mut paths = config::rule_paths(vars, args.rules.clone(), args.extra_rules.clone())?;
             if replacement.is_some() { paths.tenant = Some(0); }
             (rules, reports[0]) = rules::load(&paths, vars, &loader, active)?;
-            if paths.supplied() {
+            supplied = paths.supplied();
+            if supplied {
                 threshold::load(&mut rules, vars, strict_thresholds, paths.tenant)?;
                 rules::report_groups(&rules, vars, paths.tenant)?;
             }
         }
         rules::order(&mut rules, &config)?;
+        if supplied { rules::analysis::write_groups(&rules, &config)?; }
         // Ordinary rule reloads replace only the default engine. The
         // tenant commands own their paths, including any runtime changes.
         if load_regular && !reload {

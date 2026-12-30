@@ -59,14 +59,18 @@ def compare(reference, native, root, rules, mode, fast):
     return counts
 
 
+def inspection_matrix(matrix):
+    tests = chain(directions(), selection(), http_fields(), (("tcp", option) for option in report_options()))
+    matrix.write_text("".join(f"alert {proto} any any -> any any ({opt} sid:{sid};)\n"
+                              for sid, (proto, opt) in enumerate(tests, 1)))
+
+
 def check(reference, native):
     root = Path(tempfile.mkdtemp(prefix="analysis-files.", dir="target")).resolve()
     print(root, flush=True)
     (root / "config.yaml").write_text("%YAML 1.1\n---\nunix-command: {enabled: no}\n")
     matrix = root / "inspection.rules"
-    tests = chain(directions(), selection(), http_fields(), (("tcp", option) for option in report_options()))
-    matrix.write_text("".join(f"alert {proto} any any -> any any ({opt} sid:{sid};)\n"
-                              for sid, (proto, opt) in enumerate(tests, 1)))
+    inspection_matrix(matrix)
     for mode in ("yes", "warnings-only"):
         counts = compare(reference, native, root, matrix, mode, "yes")
         assert counts["rules.json"] == 1517 and counts["patterns.json"] == 109, counts

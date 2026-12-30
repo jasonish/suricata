@@ -96,7 +96,7 @@ fn priority_group_and_union() {
     let mut settings = Settings { groups: [1, 0], ..Settings::default() };
     for priority in [true, false] {
         if !priority { settings.priority[0].clear(); }
-        let table = Ports::build(&rules, Protocol::Tcp, false, &settings, true).unwrap();
+        let table = Ports::build(&rules, Protocol::Tcp, false, &settings).unwrap();
         assert_eq!(table.groups.len(), 2);
         assert_eq!(table.find(0), [0]);
         assert_eq!(table.find(3), [0]);
@@ -105,7 +105,7 @@ fn priority_group_and_union() {
         let merged = if priority { 95 } else { 124 };
         assert_eq!(table.find(1), [if priority { merged } else { 3 }]);
         for port in [2, 4, 5, 6, 7, 65535] { assert_eq!(table.find(port), [merged]); }
-        let reverse = Ports::build(&rules, Protocol::Tcp, true, &settings, true).unwrap();
+        let reverse = Ports::build(&rules, Protocol::Tcp, true, &settings).unwrap();
         assert_eq!(reverse.groups.len(), 1);
         assert_eq!(reverse.find(25), [127]);
         assert_eq!(reverse.find(80), [0]);
@@ -158,4 +158,43 @@ fn profiles_match_full_scan_across_tenants_and_directions() {
             }
         }
     }
+}
+
+#[test]
+fn profile_scores_and_optional_rule_lists() {
+    let rules: Vec<_> = [
+        r#"alert tcp any any -> any 9001 (flow:to_server; content:"x"; sid:1;)"#,
+        r#"alert tcp any any -> any 9002 (flow:to_server; content:!"word"; sid:2;)"#,
+        r#"alert tcp any any -> any 9003 (flow:to_server; pcre:"/hello/"; sid:3;)"#,
+        r#"alert tcp any any -> any 9004 (flow:to_server; content:"long"; sid:4;)"#,
+    ].into_iter().map(|s| Rule::parse(s).unwrap()).collect();
+    let config = BTreeMap::from([
+        ("detect.profile".into(), "custom".into()),
+        ("detect.custom-values.toserver-groups".into(), "1".into()),
+    ]);
+    let report = serde_json::to_value(grouping(&rules, &config).unwrap()).unwrap();
+    let rows = report["tcp"]["toserver"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["port"], 9003);
+    assert_eq!(rows[0]["rulegroup"]["score"], 99);
+    assert_eq!(rows[0]["rulegroup"]["stats"]["types"]["payload_but_no_mpm"], 1);
+    assert_eq!(rows[1]["rulegroup"]["score"], 77);
+    assert_eq!(rows[1]["rulegroup"]["stats"]["types"]["negated_mpm"], 1);
+    for row in rows {
+        assert_eq!(row["rulegroup"]["rules"], serde_json::json!([]));
+        assert!(row["rulegroup"]["stats"].get("mpm").is_none());
+    }
+}
+
+#[test]
+fn group_report_keeps_each_transformed_list() {
+    let rules: Vec<_> = [
+        r#"alert dns any any -> any any (dns.query; content:"one"; sid:1;)"#,
+        r#"alert dns any any -> any any (dns.query; to_lowercase; content:"example"; sid:2;)"#,
+    ].into_iter().map(|s| Rule::parse(s).unwrap()).collect();
+    let config = BTreeMap::from([("detect.profiling.grouping.include-mpm-stats".into(), "yes".into())]);
+    let report = serde_json::to_string(&grouping(&rules, &config).unwrap()).unwrap();
+    // One untransformed and one transformed list, over TCP and UDP.
+    assert_eq!(report.matches(r#""dns_query":1"#).count(), 4);
+    assert_eq!(report.matches(r#""dns_query":["#).count(), 4);
 }

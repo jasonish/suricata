@@ -146,6 +146,17 @@ portion. The C reference exited with signal 11 with threaded EVE syslog.
 Only the native binary runs that configuration, checked against its own
 unthreaded output under single and AutoFP.
 
+## Rule group profiling
+
+check_rule_groups.py runs with -T, --engine-analysis and an ordinary
+offline capture. Compare each occurrence of a JSON key within its
+object, retaining array order and every transformed buffer. Include
+the rule ID list and the per-buffer strength histograms independently.
+The larger matrix uses 1,911 declarations. Compare all 1,517 accepted
+rule descriptions and replay that set with -T. Startup checks cover
+omitted paths, /dev/null, empty files, disabled output, an unavailable
+profile destination and a rejected TCP window prefilter.
+
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,

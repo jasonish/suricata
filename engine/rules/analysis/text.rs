@@ -32,12 +32,10 @@ impl Payload {
     fn any(&self) -> bool { self.contents != 0 || self.regexes != 0 }
 }
 
-pub(super) fn prefilter(rule: &Rule, selected: Option<&Content>) -> Option<&'static str> {
+pub(in crate::rules) fn prefilter(rule: &Rule, selected: Option<&Content>) -> Option<&'static str> {
     if selected.is_some_and(|c| c.explicit_prefilter) { return Some("content") }
-    if rule.protocol_prefilter { return Some("app-layer-protocol") }
-    if rule.stream_prefilter { return Some("stream_size") }
+    if let Some(filter) = super::Keyword::select(rule, selected) { return Some(filter.name()) }
     rule.conditions.iter().find_map(|test| match test {
-        Condition::AnalysisTest(key) => key.strip_prefix("prefilter:"),
         Condition::Elephant(_, true) => Some("flow.elephant"),
         _ => None,
     })

@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 #[derive(Default)]
 pub(crate) struct Catalog {
+    pub(super) registered_filters: u64,
     pub(super) detection: std::sync::Arc<super::settings::Settings>,
     pub(crate) keywords: crate::keywords::Extensions,
     pub(super) reputation: crate::reputation::Database,

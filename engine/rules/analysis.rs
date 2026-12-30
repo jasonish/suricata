@@ -1,6 +1,6 @@
 //! Offline analysis of compiled rules and transport port groups.
-use super::groups::{direction, intervals, Interval};
-use super::prefilter::{pattern, strength};
+use super::groups::direction;
+use super::prefilter::pattern;
 use super::{Action, Buffer, Condition, Content, Rule};
 use crate::decode::Protocol;
 use anyhow::Result;
@@ -10,8 +10,13 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 mod buffers;
+mod keyword;
+pub(super) use keyword::Keyword;
 mod patterns;
 mod text;
+
+pub(super) use patterns::Views;
+pub(super) use text::prefilter;
 
 type Config = BTreeMap<String, String>;
 
@@ -19,71 +24,13 @@ fn enabled(config: &Config, key: &str) -> bool {
     crate::config::flag(config, key, false)
 }
 
-fn protocol(rule: &Rule) -> &'static str {
+pub(super) fn protocol(rule: &Rule) -> &'static str {
     if let Some(app) = rule.packet_protocol() { return app.name() }
     let h = &rule.header;
     if rule.generic_magic() || rule.generic_data() { "unknown" } else if h.doh2 { "doh2" } else if h.http_version == Some(2) { "http2" } else if h.http { "http" } else if h.smtp { "smtp" } else if h.ssh { "ssh" }
     else if h.pgsql { "pgsql" } else if h.ftp { "ftp" }
     else if h.smb { "smb" } else if h.dcerpc { "dcerpc" }
     else if h.tls { "tls" } else if let Some(kind) = h.dns { kind.name() } else { "unknown" }
-}
-
-fn group(rules: &[Rule], range: &Interval, id: usize, config: &Config) -> Value {
-    let mut stats = json!({"total": range.members.len()});
-    let mut sizes = BTreeMap::new();
-    let mut strengths = Vec::new();
-    let mut any = 0;
-    for &index in &range.members {
-        let rule = &rules[index];
-        if rule.header.wildcards() == [true; 4] { any += 1; }
-        let name = match protocol(rule) { "unknown" => "payload", proto => proto };
-        let block = &mut stats[name];
-        block["total"] = json!(block["total"].as_u64().unwrap_or(0) + 1);
-        if let Some(c) = pattern(rule) {
-            *sizes.entry(c.bytes.len()).or_insert(0usize) += 1;
-            strengths.push(strength(&c.bytes));
-            block["payload"] = json!(block["payload"].as_u64().unwrap_or(0) + 1);
-        }
-    }
-    let count = strengths.len();
-    stats["types"] = json!({"mpm": count, "non_mpm": range.members.len() - count,
-        "mpm_depth": 0, "mpm_endswith": 0, "negated_mpm": 0, "payload_but_no_mpm": 0,
-        "prefilter": 0, "syn": 0, "any5": any});
-    if enabled(config, "detect.profiling.grouping.include-mpm-stats") {
-        stats["mpm"] = json!({});
-        if count > 0 {
-            let mut histogram: Vec<_> = sizes.into_iter().map(|(size,n)| json!({"size":size,"count":n})).collect();
-            histogram.push(json!({"total": count, "avg_strength": strengths.iter().sum::<usize>() / count,
-                "min_strength": strengths.iter().min(), "max_strength": strengths.iter().max()}));
-            stats["mpm"]["payload"] = json!(histogram);
-        }
-    }
-    let mut group = json!({"id":id, "stats":stats, "score":range.score});
-    if enabled(config, "detect.profiling.grouping.include-rules") {
-        group["rules"] = json!(range.members.iter().map(|&i| json!({"sig_id":rules[i].sid})).collect::<Vec<_>>());
-    }
-    json!({"port":range.start, "port2":range.end, "rulegroup":group})
-}
-
-fn report(rules: &[Rule], config: &Config) -> Result<Value> {
-    let settings = super::settings::Settings::load(config)?;
-    let mut report = json!({"icmpv4":{}, "icmpv6":{}});
-    let mut next = 0;
-    for (proto, name) in [(Protocol::Tcp, "tcp"), (Protocol::Udp, "udp")] {
-        for (reverse, side) in [(false, "toserver"), (true, "toclient")] {
-            let mut rows = Vec::new();
-            let mut ids = BTreeMap::new();
-            for range in intervals(rules, proto, reverse, &settings) {
-                let id = *ids.entry(range.members.clone()).or_insert_with(|| {
-                    next += 1;
-                    next - 1
-                });
-                rows.push(group(rules, &range, id, config));
-            }
-            report[name][side] = Value::Array(rows);
-        }
-    }
-    Ok(report)
 }
 
 fn printable(bytes: &[u8]) -> String {
@@ -127,6 +74,7 @@ fn numeric_comparison(mode: &crate::uint::DetectUintMode, a: u64, b: u64) -> Val
 
 fn packet_field(c: &Condition) -> Option<Value> {
     Some(match c {
+        Condition::Flags(_) => json!({"name":"tcp.flags"}),
         Condition::Type(_) => json!({"name":"itype"}),
         Condition::Code(n) => json!({"name":"icode","code":comparison(n)}),
         Condition::Sequence(_) => json!({"name":"icmp_seq"}),
@@ -281,6 +229,43 @@ pub(super) fn ip_only(rule: &Rule) -> bool {
         !rule.header.complex_addresses() && rule.conditions.is_empty() && rule.vars.only_bit_sets()
 }
 
+pub(super) fn pattern_depth(rule: &Rule, selected: &Content) -> bool {
+    if selected.start || selected.depth.is_some() { return true }
+    if let Buffer::Http(field) = selected.buffer {
+        if uri_depth(rule, field).is_some() { return true }
+    }
+    let payload = matches!(selected.buffer, Buffer::Payload);
+    let mut offset = 0;
+    for test in &rule.conditions {
+        let Condition::Content(head) = test else { continue };
+        if payload && !matches!(head.buffer, Buffer::Payload) { continue }
+        for (index, part) in std::iter::once(head).chain(&head.following).enumerate() {
+            if std::ptr::eq(part, selected) {
+                if index == 0 && part.modifiers.as_ref().is_some_and(|m|
+                        m.within.is_some() && super::sequence::convertible(m.distance, m.within)) {
+                    return true
+                }
+                let bounds = if payload { super::sequence::payload_bounds(&rule.conditions) }
+                    else { super::sequence::chain_bounds(head) };
+                return bounds.get(if payload { offset } else { index })
+                    .is_some_and(|b| b.show_depth && b.depth.is_some())
+            }
+            if !part.size_only() { offset += 1; }
+        }
+    }
+    false
+}
+
+pub(super) fn selected_pattern(rule: &Rule) -> Option<&Content> {
+    if rule.keyword_prefilter.is_some() { None } else { pattern(rule) }
+}
+
+pub(super) fn inspects_payload(rule: &Rule) -> bool {
+    !rule.dns_frame && rule.conditions.iter().any(|c| matches!(c,
+        Condition::Content(Content { buffer: Buffer::Payload, .. }) |
+        Condition::Entropy(Buffer::Payload, _) | Condition::Dataset(Buffer::Payload, _)))
+}
+
 /// Use the precedence of DetectEngineBuild. Protocol detection rules
 /// contribute to the total only. Payload takes priority over app-layer.
 pub(crate) fn summary(rules: &[Rule], tenant: Option<u32>) -> String {
@@ -290,9 +275,7 @@ pub(crate) fn summary(rules: &[Rule], tenant: Option<u32>) -> String {
         let signatures = 1 + usize::from(rule.header.both);
         total += signatures;
         if rule.detection_only() { continue }
-        let payload = !rule.dns_frame && rule.conditions.iter().any(|c| matches!(c,
-            Condition::Content(Content { buffer: Buffer::Payload, .. }) |
-            Condition::Entropy(Buffer::Payload, _) | Condition::Dataset(Buffer::Payload, _)));
+        let payload = inspects_payload(rule);
         let event = !rule.stream_events.empty() || rule.needs_decoder_events();
         let kind = if ip_only(rule) { 0 }
             else if payload { 1 }
@@ -339,7 +322,7 @@ pub(crate) fn rule_json(rule: &Rule) -> Value {
 fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Entry<'a>>>) -> Value {
     let proto = protocol(rule);
     let app = proto != "unknown" || rule.legacy_magic;
-    let selected = if rule.stream_prefilter { None } else { pattern(rule) };
+    let selected = selected_pattern(rule);
     // DNS PDU contents use a frame window even when their backing bytes
     // are stored in a payload Content.
     let payload = !rule.dns_frame && rule.conditions.iter().any(|c| matches!(c,
@@ -373,7 +356,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let stream = stateful && rule.header.proto.is_none_or(|proto| proto == Protocol::Tcp);
     let flush = stream && smb_file && selected.is_some_and(|c| matches!(c.buffer, Buffer::Smb("data")));
     let packet = real_packet || (stream && anchored(rule));
-    let ip_only = rule.ip_header_only();
+    let ip_only = rule.ip_header_only() || ip_only(rule);
     let mut checks = Vec::new();
     let mut writes = Vec::new();
     rule.vars.describe(&mut checks, &mut writes);
@@ -382,10 +365,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let packet_bit = ip_only && (checks.iter().any(|c| c["name"] == "flowbits") ||
         writes.iter().any(|c| c["flowbits"]["cmd"] == "unset"));
     let elephant = rule.conditions.iter().any(|c| matches!(c, Condition::Elephant(_, true)));
-    let packet_prefilter = rule.conditions.iter().find_map(|c| match c {
-        Condition::AnalysisTest(key) => key.strip_prefix("prefilter:"),
-        _ => None,
-    });
+    let packet_prefilter = Keyword::select(rule, selected).map(Keyword::name);
     let mut flags = Vec::new();
     for (flag, set) in ["src_any", "dst_any", "sp_any", "dp_any"].into_iter().zip(rule.header.wildcards()) {
         if set { flags.push(flag); }
@@ -407,7 +387,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         http.and_then(crate::http::Buffer::direction).is_none_or(|d| d == reverse);
     if inspect_side(false) && http_side(false) { flags.push("toserver"); }
     if inspect_side(true) && !rule.ftp_bounce && http_side(true) { flags.push("toclient"); }
-    if selected.is_some() || rule.protocol_prefilter || rule.stream_prefilter || elephant || packet_prefilter.is_some() { flags.push("prefilter"); }
+    if selected.is_some() || elephant || packet_prefilter.is_some() { flags.push("prefilter"); }
     let mut actions = vec![if rule.config_action { "config" } else { rule.action.name() }];
     if rule.action == Action::Drop && !rule.noalert { actions.insert(0, "alert"); }
     if rule.noalert && rule.action == Action::Alert { actions.clear(); }
@@ -510,15 +490,8 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         row["type"] = json!("pd_only");
         row["match_policy"]["scope"] = json!("flow");
     }
-    if rule.stream_prefilter {
-        row["prefilter"] = json!({"buffer":"packet", "name":"stream_size"});
-    }
-    if rule.protocol_prefilter {
-        row["prefilter"] = json!({"buffer":"packet", "name":"app-layer-protocol"});
-    }
     checks.extend(rule.header.protocols.iter().map(|p| p.describe()));
     checks.extend(rule.header.sizes.iter().map(|_| json!({"name":"stream_size"})));
-    if tcp_flags { checks.push(json!({"name":"tcp.flags"})); }
     if !writes.is_empty() { row["lists"]["postmatch"] = json!({"matches":writes}); }
     let mut matches = Vec::new();
     let mut stub = Vec::new();
@@ -1065,15 +1038,27 @@ impl Files {
     }
 }
 
+/// Group profiling is independent of the optional analysis listings.
+/// Run after rule ordering, including during -T and ordinary startup.
+pub(crate) fn write_groups(rules: &[Rule], config: &Config) -> Result<()> {
+    if !enabled(config, "detect.profiling.grouping.dump-to-disk") { return Ok(()) }
+    let dir = Path::new(config.get("default-log-dir").map_or(".", String::as_str));
+    let report = super::groups::grouping(rules, config)?;
+    // A profiling destination is optional. As in RulesDumpGrouping,
+    // a failed open or write cannot prevent inspection from starting.
+    if let Ok(file) = std::fs::File::create(dir.join("rule_group.json")) {
+        let mut file = BufWriter::new(file);
+        if let Err(err) = serde_json::to_writer(&mut file, &report) {
+            if !err.is_io() { return Err(err.into()) }
+        }
+        let _ = file.flush();
+    }
+    Ok(())
+}
+
 pub(crate) fn write(files: Files, rules: &[Rule], config: &Config, firewall: Option<&crate::firewall::Firewall>) -> Result<()> {
     let dir = Path::new(config.get("default-log-dir").map_or(".", String::as_str));
     let open = |name| std::fs::File::create(dir.join(name)).map(BufWriter::new);
-    if enabled(config, "detect.profiling.grouping.dump-to-disk") {
-        let report = report(rules, config)?;
-        let mut file = open("rule_group.json")?;
-        writeln!(file, "{report}")?;
-        file.flush()?;
-    }
     let Listings { rules: listing, fast, sizes, views } = files.listings.into_inner().unwrap();
     let mut patterns = patterns::Patterns::new(views);
     let dump_patterns = listing.is_some();

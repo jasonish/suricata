@@ -8904,3 +8904,27 @@ with its configured depth.
   replays, rotation and restart checks. target/sv3840-* passed 158
   focused SV cases with zero skips. v3841 corrected the byte order of
   the little-endian unit fixture. All 5,318 Cargo tests and Clippy passed.
+
+### Rule group reports during analysis and ordinary startup · 2026-12-29
+
+- v3840 reported zeros for depth, end anchors, negation, non-MPM
+  payload rules, header prefilters and SYN counts. It also treated
+  every selected pattern as packet payload. Twelve of twelve new
+  reports disagreed (target/diag3840.dir). The new output uses the
+  startup membership plan for TCP, UDP, ICMPv4 and ICMPv6. Retain
+  priorities across overlaps and merged ports. Check explicit and
+  automatic keyword selection in declaration order. Group profiling
+  can run independently from the analysis text and JSON listings.
+- v3848 matched 71 reports comprising 454 groups, 2,012 full rule
+  descriptions and six startup cases. The 1,911-rule matrix had
+  1,517 accepted entries. Identically named transformed lists keep
+  separate counts and strength histograms, including duplicate JSON
+  keys. See target/grp3848-rule_groups.log. Also passed 87 startup
+  reports, 37 detection profiles and target/group3848-*.log.
+  All 5,320 Cargo tests and Clippy passed. target/rgstage3848.log
+  retained 737 fixed matches. target/sv3848-* passed 143 SV cases
+  across analysis, config, payload and bidir with no skips.
+- The distribution run with optional parsers enabled loaded the same
+  473 active rules in 33 files. Compared SID order, all pattern lists
+  and every JSON field. 224 descriptions and the group statistics
+  differed. See the run directory in target/distgroup3848.dir.

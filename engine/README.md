@@ -328,6 +328,15 @@ limits retain interpreter behavior.
   patterns.json and both text reports, excluding only their date line.
   check_analysis_files.py also exercises the individual switches, combined
   and warnings-only modes, duplicates, replacements and skipped rules.
+  check_rule_groups.py compares complete TCP, UDP and ICMP groups for
+  ordinary replay, -T and --engine-analysis. Profiling follows rule
+  ordering and is independent of engine-analysis.rules. When enabled,
+  it writes an empty group table for an empty rules file. An absent
+  rule list or /dev/null suppresses the file. A failure to write the
+  optional profile does not prevent detection from starting.
+  Transformed lists sharing a buffer name produce repeated JSON keys.
+  Preserve all occurrences in registration order when reading the
+  profile. A reader that keeps only the last value can miss patterns.
   check_inspection_reports.py compares the accepted SID set and all JSON
   fields for 1,884 declarations. check_http_fields.py checks the ordered
   alert stream from 11 HTTP/2 captures in passive and simulated IPS modes.
@@ -1235,7 +1244,7 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   recycle a row tail from another bucket in round-robin order. A successful
   lookup moves an entry to the front of its row. The comparison uses
   --no-random to reproduce row order. Randomized persistence can differ.
-- `rules/analysis.rs` builds port groups and writes rule reports. Profiles,
+- `rules/groups/report` and `rules/analysis.rs` describe logical signature groups. Profiles,
   application engines and report fields remain partial. Text listings
   are produced at load time. JSON and pattern counts use the installed
   signatures in detection order. The list numbers and descriptions in

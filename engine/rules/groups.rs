@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 mod report;
 pub(crate) use report::startup;
+pub(super) use report::grouping;
 
 // Per transport and direction. If a profile asks for more groups than
 // fit, merge the remaining ports. Never discard a possible match.
@@ -259,7 +260,7 @@ fn response_group_uses_server_port_and_rule_direction() {
 #[derive(Default)]
 struct Changes {
     update: Vec<(usize, bool)>,
-    priority: bool,
+    score: u8,
     count: usize,
     separate: bool,
 }
@@ -267,7 +268,7 @@ struct Changes {
 struct Range {
     start: u16,
     end: u16,
-    score: usize,
+    score: u8,
     members: Mask,
 }
 
@@ -284,7 +285,7 @@ struct Ports {
 }
 
 impl Ports {
-    fn build(rules: &[Rule], proto: Protocol, reverse: bool, settings: &Settings, packet: bool)
+    fn build(rules: &[Rule], proto: Protocol, reverse: bool, settings: &Settings)
             -> Option<Self> {
         let priority = &settings.priority[usize::from(proto == Protocol::Udp)];
         let mut events = BTreeMap::<u32, Changes>::new();
@@ -293,25 +294,25 @@ impl Ports {
         for (rank, rule) in rules.iter().enumerate() {
             // Such tests can inspect another tuple or run outside the
             // ordinary packet header matcher. Keep them in every mask.
-            if packet && (rule.header.both || rule.header.paired || rule.header.ether ||
+            if rule.header.both || rule.header.paired || rule.header.ether ||
                     rule.header.arp || rule.script.is_some() || rule.app_protocol() ||
-                    !matches!(rule.header.group_protocol(), Some(Protocol::Tcp | Protocol::Udp))) {
+                    !matches!(rule.header.group_protocol(), Some(Protocol::Tcp | Protocol::Udp)) {
                 fallback.set(rank, true);
                 continue;
             }
             if rule.header.group_protocol() != Some(proto) || !direction(rule, reverse) { continue }
             for (start, end) in rule.header.intervals(reverse) {
                 intervals += 1;
-                if packet && intervals > MAX_INTERVALS { return None }
+                if intervals > MAX_INTERVALS { return None }
                 Self::interval(&mut events, priority, rank, start, end);
             }
         }
-        if packet && intervals == 0 && fallback.ranks().count() == rules.len() { return None }
+        if intervals == 0 && fallback.ranks().count() == rules.len() { return None }
 
-        let mut groups = Self::sweep(events, fallback, settings.groups[usize::from(reverse)], packet);
+        let mut groups = Self::sweep(events, fallback, settings.groups[usize::from(reverse)], true);
         let tcp = proto == Protocol::Tcp;
-        groups.packet_local = packet && !settings.shared(if tcp { "tcp-packet" } else { "udp-packet" });
-        groups.stream_local = packet && tcp && !settings.shared("tcp-stream");
+        groups.packet_local = !settings.shared(if tcp { "tcp-packet" } else { "udp-packet" });
+        groups.stream_local = tcp && !settings.shared("tcp-stream");
         if groups.packet_local || groups.stream_local {
             groups.contexts = groups.groups.iter().map(|g| &g.members).chain([&groups.fallback])
                 .map(|mask| Index::group(rules, &mask.0)).collect();
@@ -322,7 +323,7 @@ impl Ports {
     fn interval(events: &mut BTreeMap<u32, Changes>, priority: &std::collections::BTreeSet<u16>,
                 rank: usize, start: u16, end: u16) {
         let changes = events.entry(start.into()).or_default();
-        if start == end && priority.contains(&start) { changes.priority = true; }
+        if start == end && priority.contains(&start) { changes.score = 111; }
         changes.update.push((rank, true));
         events.entry(u32::from(end) + 1).or_default().update.push((rank, false));
     }
@@ -338,7 +339,7 @@ impl Ports {
                 if enter { count += 1; } else { count -= 1; }
             }
             changes.count = count;
-            if count != 0 { order.push((std::cmp::Reverse((changes.priority, count)), port)); }
+            if count != 0 { order.push((std::cmp::Reverse((changes.score, count)), port)); }
         }
         let mut limit = if requested == 0 { order.len() } else { requested };
         if packet {
@@ -366,13 +367,14 @@ impl Ports {
                 usize::MAX
             } else if changes.separate {
                 groups.push(Range { start: start as u16, end, members: active.clone(),
-                    score: if changes.priority { 111 } else { 0 } });
+                    score: changes.score });
                 groups.len() - 1
             } else {
                 let index = *merged.get_or_insert_with(|| {
                     groups.push(Range { start: 0, end: u16::MAX, score: 0, members: fallback.clone() });
                     groups.len() - 1
                 });
+                groups[index].score = groups[index].score.max(changes.score);
                 let union = &mut groups[index].members;
                 if extending {
                     for &(rank, enter) in &changes.update {
@@ -450,7 +452,7 @@ impl Groups {
     pub(super) fn build(rules: &[Rule]) -> Self {
         let settings = &rules[0].detection;
         Self([Protocol::Tcp, Protocol::Udp].map(|proto| [false, true].map(|reverse|
-            Ports::build(rules, proto, reverse, settings, true))))
+            Ports::build(rules, proto, reverse, settings))))
     }
 
     // A shared matcher sees all ports in this TCP direction. Use the
@@ -477,31 +479,6 @@ impl Groups {
         let group = self.0[transport][usize::from(reverse)].as_ref()?;
         Some(group.lookup(ports[usize::from(!reverse)], group.packet_local))
     }
-}
-
-pub(super) struct Interval {
-    pub start: u16,
-    pub end: u16,
-    pub members: Vec<usize>,
-    pub score: usize,
-}
-
-pub(super) fn intervals(rules: &[Rule], proto: Protocol, reverse: bool, settings: &Settings) -> Vec<Interval> {
-    let plan = Ports::build(rules, proto, reverse, settings, false).unwrap();
-    let mut result = Vec::new();
-    let mut merged = None;
-    for range in plan.groups {
-        let interval = Interval { start: range.start, end: range.end,
-            members: range.members.ranks().collect(), score: range.score };
-        if range.start == 0 && range.end == u16::MAX {
-            merged = Some(interval);
-        } else {
-            result.push(interval);
-        }
-    }
-    result.sort_by_key(|g| (std::cmp::Reverse((g.score, g.members.len())), g.start));
-    result.extend(merged);
-    result
 }
 
 #[cfg(test)]

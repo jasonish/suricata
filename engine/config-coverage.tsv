@@ -253,9 +253,9 @@ detect.mpm.tls.sni.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_s
 detect.mpm.udp-packet.shared	wired	rules/settings.rs,rules/groups.rs,rules/prefilter.rs	rules/prefilter.rs,check_settings.py	Shared or per-port packet and stream searches
 detect.prefilter.default	wired	rules/prefilter/headers.rs	check_settings.py	Automatic packet header candidate masks and exhaustive fallback
 detect.profile	wired	rules/settings.rs,rules/groups.rs	check_detection_limits.py	Packet grouping and priority ports
-detect.profiling.grouping.dump-to-disk	wired	rules/analysis.rs	check_fast_pattern.py	Signature group analysis report
-detect.profiling.grouping.include-mpm-stats	wired	rules/analysis.rs	check_fast_pattern.py	Signature group analysis report
-detect.profiling.grouping.include-rules	wired	rules/analysis.rs	check_fast_pattern.py	Signature group analysis report
+detect.profiling.grouping.dump-to-disk	wired	rules/analysis.rs	check_rule_groups.py	Group profiling in engine analysis, configuration tests and offline startup
+detect.profiling.grouping.include-mpm-stats	wired	rules/analysis.rs	check_rule_groups.py	Group profiling in engine analysis, configuration tests and offline startup
+detect.profiling.grouping.include-rules	wired	rules/analysis.rs	check_rule_groups.py	Group profiling in engine analysis, configuration tests and offline startup
 detect.profiling.inspect-logging-threshold	inactive	-	check_inventory.py	Profiling is disabled in the reference
 detect.sgh-mpm-caching	inactive	-	check_settings.py	Hyperscan database caching requires Hyperscan in the reference
 detect.sgh-mpm-caching-max-age	inactive	-	check_settings.py	Hyperscan caching is disabled in the reference

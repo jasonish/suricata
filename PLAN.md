@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Rule group reports during analysis and ordinary startup
+
+- v3848 writes the configured rule_group.json in configuration tests
+  and normal operation. Use shared logical port groups, individual
+  transformed buffers and the selected prefilter for analysis.
+- Matched 71 group reports and 2,012 per-rule JSON records, plus six
+  startup profiles. In a separate distribution-wide test all 473 rule
+  IDs and pattern lists agreed. 224 rule descriptions still differed.
+  Review the application event engines and protocol classifications.
+
 ### 2026-12-29 · Raw capture links and packet metadata
 
 - v3840 accepts Linux raw captures marked 12 and GRE_RAW marked 778.

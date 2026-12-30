@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const FIRST_TRANSFORM: usize = 470;
 
 #[derive(Default)]
-pub(super) struct Views(Vec<(String, Transforms)>);
+pub(in crate::rules) struct Views(Vec<(String, Transforms)>);
 
 impl Views {
-    fn id(&mut self, rule: &Rule, buffer: Buffer, transforms: &Transforms) -> (usize, String) {
+    pub(in crate::rules) fn id(&mut self, rule: &Rule, buffer: Buffer, transforms: &Transforms) -> (usize, String) {
         let name = buffers::name(rule, buffer);
         let id = if transforms.is_empty() {
             buffers::registration(&name).map_or(1, |(id, _)| id)
@@ -26,7 +26,7 @@ impl Views {
         (id, name)
     }
 
-    pub(super) fn register(&mut self, rule: &Rule) {
+    pub(in crate::rules) fn register(&mut self, rule: &Rule) {
         for test in &rule.conditions {
             let (buffer, transforms) = match test {
                 Condition::Content(c) => (c.buffer, &c.transforms),
