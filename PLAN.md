@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Archive 8bda075c2f passed 5,334 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 160 strict differences, 55 remained after projection and 17 matched a complete C repeat in the latest two sets. All 2,243 then-fixed checks passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
+| Last result | Archive f19152c0ac passed 5,335 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 157 strict differences, 55 remained after projection and 19 matched a complete C repeat in the latest two sets. All 2,956 then-fixed checks passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,15 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-30 · Clean archive f19152c0ac
+
+- At v3967 the installed service and isolated capture checks passed.
+  The held C comparison has 157 strict and 55 projected differences
+  across the 3,375 shared SV passes. Both lost matches since v3952
+  matched complete new C replays. Of the 55 cases, 36 remain open.
+- Keep the original mixed SIP and AutoFP hostbits results alongside
+  the separate C repeats. Do not remove those cases from comparisons.
 
 ### 2026-12-30 · HTTP frame lifetime and pass ordering
 

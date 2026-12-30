@@ -9496,3 +9496,34 @@ target/rg23check3960.log and target/sv3960-*.log.
   and 775 selected SV cases. The full fixed comparison with v3960 passed
   2,956 cases with 203 gains and no losses. This does not establish general
   equivalence for HTTP message frames around missing data.
+
+### Clean archive f19152c0ac · 2026-12-30
+
+- The Linux release archive passed 5,335 bare Cargo tests and the
+  native audit counted 197,321 Rust lines, 241 C and header lines and
+  57 C test lines. Installation, package, client, plugin registration,
+  tenant rollback and worker failure checks passed. See clean3967.log,
+  release3967.log and embed3967.log in target. The diskless guest matched
+  24 packets, 704 bytes, 16 alerts, two flows and four control replies
+  for each systemd stage, including rollback. AF_PACKET, filter ownership,
+  fanout, AF_XDP and NFQUEUE checks passed in the other guest.
+- Rust passed 3,375 and skipped 96 against C 3,386 and 85, with the
+  same 11 LIBNET cases paired separately. Of 1,263,910 C and 1,263,909
+  Rust records, 157 cases differed strictly. After projection, 55
+  differed. Both new losses matched fresh C outcomes, five of 12 for
+  detection_filter-distinct-srcport and three for the passive FTP upload.
+  In the two most recent sets, 19 of 55 matched a full outcome, leaving
+  36 open. Keep final statistics separate. See engine/COMPATIBILITY.md.
+- The first paired run in target/paired3967.log found all 13 reference
+  runs on the same SIP capture accounting for the empty FTP data
+  connection. Six Rust runs instead left the connection unclassified.
+  Repeating those 13 SV cases on C and retaining the original Rust logs
+  passed the extended comparison including 2,208 application counter sets
+  in target/paired3967-sip-repeat.log. Continue with the storage checks
+  in target/paired3967-after-sip.log.
+- In the earlier v3942 paired run and first retry, the AutoFP hostbits
+  checks disagreed at the short IP-pair timer. Four single-worker
+  repetitions per binary all matched. C agreed with that result on 35
+  of 36 AutoFP runs. Both v3942 and v3967 matched on all 36. The strict
+  retry passed 129 declarations and 680 alerts. Preserve the failures,
+  target/hosts3942-rep.log and target/host3942third-hostbits.log.
