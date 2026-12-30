@@ -1726,6 +1726,8 @@ outputs:
     yield from check_absent_buffers.fixtures(root, tests)
     import check_generic_buffers
     yield from check_generic_buffers.fixtures(root, tests)
+    import check_rpc_buffers
+    yield from check_rpc_buffers.fixtures(root, tests)
 
 
 def canonical(value):

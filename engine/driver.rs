@@ -1418,6 +1418,15 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             output.anomaly(&flow, None, false, "unknown", name, 0)?;
         }
     }
+    let stopped = flow.action == Some(Action::Drop) || flow.firewall.blocked || flow.bypassed;
+    // A passive SMB response can identify the flow at EOF, before
+    // either parser or detection-only rules see another packet. The
+    // first delivery reverses the inferred orientation. Both pending
+    // deliveries then face the client.
+    let smb_pickup = !stopped && !replay.inline && flow.session.reversed_detection &&
+        flow.detection.current() == Application::Unknown &&
+        (flow.smb.is_some() || flow.detection.probing(Application::Smb));
+    if smb_pickup { flow.detection.identify_at_eof(Application::Smb); }
     flow.detection.finish_upgrade(replay.inline);
     // A reset or inline inspection can retire the last transaction
     // before the final ACK. With no EOF work, the silent peer never
@@ -1448,7 +1457,6 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         (flow.session.received_reset(0) || flow.session.received_reset(1));
     let late_response = flow.session.asymmetric && flow.packets[0] == 0 &&
         flow.http.as_ref().is_some_and(|http| !http.detected());
-    let stopped = flow.action == Some(Action::Drop) || flow.firewall.blocked || flow.bypassed;
     // A reset before the first command leaves the peer unresolved.
     // Passive detection can complete on the server timeout packet even
     // when the raw byte cursor has already reached the end of the reply.
@@ -1667,8 +1675,8 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                 crate::dnp3::drain(&mut flow, dir, counts);
                 flow.prepare_packet_guess(dir, true, true);
             }
-            let reverse = dir == 1;
-            let matches = timeout_matches(&mut flow, dir, selected, counts, hosts, captures.response.is_some());
+            let reverse = dir == 1 || smb_pickup;
+            let matches = timeout_matches(&mut flow, usize::from(reverse), selected, counts, hosts, captures.response.is_some());
             for rule in matches {
                 let defer = (split_http || reverse && connect_reply_trace.is_some()) &&
                     !http_finished && rule.protocol_only() && flow.action.is_none();
@@ -1750,7 +1758,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         // pending EOF work there is no inspection to charge the flow to.
         let uninspected = flow.session.asynchronous && !replay.detection_enabled &&
             !flow.needs_reassembly();
-        if flow.detection.side_complete(1) ||
+        if smb_pickup || flow.detection.side_complete(1) ||
                 (!reassembly_drop && !reset_before_parse && !uninspected && !flow.firewall.blocked &&
                  !flow.smb.as_ref().is_some_and(|s| s.stopped)) {
             counts.smb_flows += 1;
@@ -1941,7 +1949,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         // a counter in addition to subsequent detection or EOF.
         if flow.session.reversed_detection {
             if flow.http.is_some() { counts.http_flows += 1; }
-            if flow.smb.is_some() { counts.smb_flows += 1; }
+            if flow.smb.is_some() && !smb_pickup { counts.smb_flows += 1; }
             if flow.ldap.is_some() { counts.ldap_flows[1] += 1; }
             if flow.dcerpc.is_some() { counts.dcerpc_flows[1] += 1; }
             if flow.sip.is_some() { counts.sip_flows[1] += 1; }

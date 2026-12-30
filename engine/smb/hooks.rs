@@ -31,7 +31,7 @@ impl Hooks {
     pub fn new(rules: Selection<'_>, limit: usize) -> Option<Box<Self>> {
         let config = rules.smb().any(|(_, r)| r.header.smb &&
             (r.disables_tx_log() || r.smb_metadata() && r.scores_metadata()));
-        if !config && !rules.smb().any(|(_, r)| r.header.smb && (r.hook().is_some() || r.smb_metadata())) { return None }
+        if !config && !rules.smb().any(|(_, r)| r.smb_inspection()) { return None }
         let mut hooks = Self::enabled(limit);
         hooks.deferred = config.then(Vec::new);
         Some(hooks)
@@ -104,10 +104,10 @@ impl Hooks {
         // A later rule can contribute an entropy score to the same
         // transaction. Publish its alerts only after all predicates ran.
         let mut alerts = Vec::new();
-        for (_, rule) in packet.rules.smb().filter(|(_, r)| r.header.smb && (r.hook().is_some() || r.smb_metadata())) {
+        for (_, rule) in packet.rules.smb().filter(|(_, r)| r.smb_inspection()) {
             for &entry in &ready {
                 if rule.hook() != Some(0) && !entry.progress[dir] { continue }
-                if !rule.matches_smb(packet.flow, reverse, entry.version, &entry.tx, rule.smb_metadata()) ||
+                if !rule.matches_smb(packet.flow, reverse, entry.version, &entry.tx, rule.smb_metadata() || rule.smb_without_stub()) ||
                         !rule.scoped_alert(packet.flow, reverse, packet.counts, (entry.tx["id"].as_u64().unwrap() - 1) as usize, &entry.bits) { continue }
                 let file = entry.file.as_ref().filter(|f| !entry.file_logged && f.0 == reverse).map(|f| &f.1);
                 alerts.push((rule, &entry.tx, file));

@@ -3962,6 +3962,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if let Some(state) = flow.dns.as_ref().filter(|s| s.detect_only) {
             event["app_proto"] = json!(state.kind.name());
         }
+        if flow.smb.is_some() && flow.detection.current() == crate::app_proto::App::Smb {
+            event["app_proto"] = json!("smb");
+        }
         if flow.sip.is_some() { event["app_proto"] = json!("sip"); }
         if flow.imap.is_some() { event["app_proto"] = json!("imap"); flow.detection.metadata(&mut event); }
         if let Some(ftp) = &flow.ftp {

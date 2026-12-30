@@ -245,6 +245,8 @@ impl DetectionOnly {
 impl Detection {
     pub fn probe_only(&self) -> bool { self.probe_only.is_some() }
 
+    pub(crate) fn probing(&self, app: App) -> bool { self.probe_only == Some(app) }
+
     pub(crate) fn identified_without_parser(&self) -> bool {
         self.probe_only == Some(self.current)
     }
@@ -979,6 +981,11 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     // An accepted passive reset cannot acknowledge the peer's
     // pending command. An inline probe may already have seen it.
+    if !immediate && packet.header[13] & 4 != 0 && app == Smb && flow.session.reversed_detection &&
+            detection.current == Unknown {
+        detection.response_eof = true;
+        return
+    }
     if !immediate && packet.header[13] & 4 != 0 && matches!(app, Smtp | Ftp) &&
             detection.probe_only == Some(app) { return }
     if app == Tls && detection.current == Unknown && detection.data == [false, true] {

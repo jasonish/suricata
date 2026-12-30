@@ -5,7 +5,7 @@ use crate::flow::Flow;
 use crate::rules::Rule;
 use nom8::number::Endianness;
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, VecDeque}, io};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, io};
 
 #[allow(dead_code)]
 mod wire {
@@ -125,6 +125,9 @@ pub struct Call {
     pub(crate) policy: crate::firewall::MessageStatus,
     inspected: [bool; 2],
     stub_inspected: [bool; 2],
+    // A passive ACK can expose an empty response stub at progress
+    // zero. Only matching rules need state before that side completes.
+    early: BTreeSet<(bool, u32, u32)>,
     logged: bool,
 }
 
@@ -685,9 +688,9 @@ impl State {
                 self.inspect_frames(flow, dir, number, rules, counts, output)?;
             }
         }
-        let mut i = 0;
-        while i < self.calls.len() {
-            let tx = &mut self.calls[i];
+        // Visit the newest transaction first for ties in alert rank.
+        // Finish logging in call order after inspecting the whole batch.
+        for tx in self.calls.iter_mut().rev() {
             for dir in 0..2 {
                 // Detection runs in the packet direction. A passive ACK
                 // can make the opposite side available before its reply.
@@ -701,14 +704,22 @@ impl State {
                 let reverse = dir == 1;
                 for rule in rules {
                     if hooks && rule.hook().is_some() { continue }
-                    if rule.dcerpc_stub() && !stub_ready || !rule.dcerpc_stub() && tx.inspected[dir] { continue }
+                    if rule.dcerpc_stub() {
+                        if !stub_ready && (tx.inspected[dir] || !rule.dcerpc_field()) { continue }
+                        if tx.early.contains(&(reverse, rule.gid, rule.sid)) { continue }
+                    } else if tx.inspected[dir] { continue }
                     if !rule.matches_dcerpc(flow, tx, reverse, None) { continue }
+                    if !stub_ready && rule.dcerpc_field() { tx.early.insert((reverse, rule.gid, rule.sid)); }
                     if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
                     output.dcerpc(Event { flow, tx, rule: Some(rule), reverse, number })?;
                 }
                 tx.inspected[dir] = true;
                 tx.stub_inspected[dir] |= stub_ready;
             }
+        }
+        let mut i = 0;
+        while i < self.calls.len() {
+            let tx = &mut self.calls[i];
             // A reply can precede the request or arrive after a missing
             // stream segment. Defer incomplete pairs to EOF or a parser gap.
             // Once request reassembly reaches its configured depth no
@@ -735,6 +746,8 @@ impl State {
                 // A passive ACK may finish the last call before its
                 // sender gets to inspect the request or response stub.
                 if packet.is_some() && ((hooks && !tx.hooks.finished()) ||
+                        (tx.command.contains(&Some(DCERPC_TYPE_AUTH3)) && !tx.inspected.iter().all(|v| *v) &&
+                            rules.iter().any(Rule::dcerpc_field)) ||
                         ((0..2).any(|dir| !tx.stub_inspected[dir] && !tx.stub[dir].is_empty()) &&
                             rules.iter().any(Rule::dcerpc_stub))) {
                     i += 1;

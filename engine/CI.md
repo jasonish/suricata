@@ -197,7 +197,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 9,897 cases in
+then replays the 9,985 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -637,6 +637,12 @@ application and transport headers across TCP and UDP. Test literals,
 absent fields, transformed lists and PCRE. Include a signature in
 isolation and with different peer rules, ports and shared search
 settings. Keep counter and per-flow event order checks enabled.
+
+The 88 RPC and SMB checks in check_rpc_buffers.py distinguish an empty
+DCE/RPC stub from a missing SMB named-pipe field. Keep the server reply
+and following reset from the independent flow in smb2-named-pipe-unicode
+byte for byte. Compare each packet boundary under seven parser and
+reassembly configurations, including detection-only operation.
 
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten

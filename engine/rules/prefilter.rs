@@ -356,7 +356,7 @@ impl Scopes {
             if rule.header.sip || rule.sip_frame().is_some() || rule.stream_frame() == Some("sip") {
                 scopes.sip.push(rank);
             }
-            if rule.header.smb || rule.related_frame("smb").is_some() || rule.smb_file() || rule.smb_event.is_some() { scopes.smb.push(rank); }
+            if rule.header.smb || rule.smb_without_stub() || rule.related_frame("smb").is_some() || rule.smb_file() || rule.smb_event.is_some() { scopes.smb.push(rank); }
             if rule.inspect_ssh() || rule.ssh_frame.is_some() || rule.hassh() || rule.stream_frame() == Some("ssh") {
                 scopes.ssh.push(rank);
             }

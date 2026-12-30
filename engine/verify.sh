@@ -184,6 +184,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_transaction_buffers.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_absent_buffers.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_generic_buffers.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_rpc_buffers.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_rule_groups.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_http_fields.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_shipped_rules.py "$reference/src/suricata" target/debug/suricata

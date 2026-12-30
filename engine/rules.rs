@@ -3444,10 +3444,36 @@ impl Rule {
             Condition::Content(Content { buffer: Buffer::Smb("filename"), .. })))
     }
 
+    // SMB only exposes a stub when the transaction carries non-empty
+    // RPC data. Missing-list tests therefore also visit ordinary SMB
+    // transactions. Named pipes are inspected by the pipe tracker.
+    pub(crate) fn smb_without_stub(&self) -> bool {
+        self.header.dcerpc && self.conditions.iter().any(|condition|
+            matches!(condition, Condition::Content(c) if c.buffer == Buffer::DceStub && c.optional()))
+    }
+
+    pub(crate) fn smb_inspection(&self) -> bool {
+        self.header.smb && (self.hook().is_some() || self.smb_metadata()) || self.smb_without_stub()
+    }
+
+    fn missing_stub_matches(&self, flow: &crate::flow::Flow, reverse: bool, version: u8) -> bool {
+        self.smb_without_stub() && self.smb_version.is_none_or(|v| v == version) &&
+            self.matches_variables(flow) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|condition| match condition {
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                Condition::Content(c) => c.buffer == Buffer::DceStub && c.optional(),
+                _ => false,
+            })
+    }
+
     pub(crate) fn matches_smb_policy(&self, flow: &crate::flow::Flow, reverse: bool,
             tx: crate::smb::PolicyTransaction<'_>) -> bool {
         if self.header.dcerpc {
-            return tx.call.is_some_and(|call| self.matches_dcerpc(flow, call, reverse, Some(tx.version)))
+            return match tx.call {
+                Some(call) => self.matches_dcerpc(flow, call, reverse, Some(tx.version)),
+                None => self.missing_stub_matches(flow, reverse, tx.version),
+            }
         }
         if self.smb_event_rule() || self.smb_file() {
             if !self.smb_event_rule() && tx.file.is_none() { return false }
@@ -3467,6 +3493,9 @@ impl Rule {
 
     pub fn matches_smb(&self, flow: &crate::flow::Flow, reverse: bool, version: u8,
                        tx: &serde_json::Value, pending: bool) -> bool {
+        if self.header.dcerpc {
+            return pending && tx.get("dcerpc").is_none() && self.missing_stub_matches(flow, reverse, version)
+        }
         if self.smb_event.is_some() || self.smb_frame().is_some() || self.smb_file() { return false }
         let metadata = self.conditions.iter().any(|c| matches!(c.buffer(), Some(Buffer::Smb(_))));
         if (pending && !metadata) || (metadata && !pending && tx["response_done"] != true) { return false }
@@ -4446,6 +4475,11 @@ impl Rule {
             matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
     }
 
+    pub(crate) fn dcerpc_field(&self) -> bool {
+        self.header.dcerpc && self.conditions.iter().any(|c| matches!(c, Condition::DceSize(_) |
+            Condition::Content(Content { buffer: Buffer::DceStub, .. })))
+    }
+
     pub fn dcerpc_stub(&self) -> bool {
         self.header.dcerpc && self.conditions.iter().any(|c| matches!(c, Condition::DceSize(_) |
             Condition::Content(Content { buffer: Buffer::DceStub | Buffer::Payload, .. })))
@@ -4485,12 +4519,18 @@ impl Rule {
                         (test.any_frag != 0 || i.first) && i.result == Some(0) &&
                         test.du16.as_ref().is_none_or(|v| crate::uint::detect_match_uint(v, i.major))),
                 Condition::DceOp(ops) => tx.request_opnum().is_some_and(|n| ops.matches(n)),
-                Condition::DceSize(size) => size.matches(tx.stub[usize::from(reverse)].len() as u64),
+                Condition::DceSize(size) => {
+                    let data = &tx.stub[usize::from(reverse)];
+                    (smb_version.is_none() || !data.is_empty()) && size.matches(data.len() as u64)
+                }
                 Condition::Content(c) if matches!(c.buffer, Buffer::Payload) =>
                     tx.payload(usize::from(reverse)).is_some_and(|data|
                         sequence::stub_matches(c, data, tx.little[usize::from(reverse)])),
-                Condition::Content(c) => !tx.stub[usize::from(reverse)].is_empty() &&
-                    sequence::stub_matches(c, &tx.stub[usize::from(reverse)], tx.little[usize::from(reverse)]),
+                Condition::Content(c) => {
+                    let dir = usize::from(reverse);
+                    if smb_version.is_some() && tx.stub[dir].is_empty() { c.optional() }
+                    else { sequence::stub_matches(c, &tx.stub[dir], tx.little[dir]) }
+                }
                 _ => false,
             })
     }
