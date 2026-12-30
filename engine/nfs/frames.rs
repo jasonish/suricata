@@ -176,6 +176,7 @@ impl Frames {
             if let Some(stream) = &mut flow.streams[dir] { stream.take_frame(); }
         }
         let limit = if self.tcp { PREVIEW } else { DATAGRAM_PREVIEW };
+        let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.iter().enumerate() {
             if matches!(end, Some(crate::frames::End::ParserError(_))) { break }
             if let Some(view) = stream.as_ref().filter(|v| v.matched(rank)) {
@@ -185,6 +186,7 @@ impl Frames {
             for report in side.pending.iter().filter(|r| r.kind == kind) {
                 if self.tcp && end.is_none() && report.offset >= side.progress { continue }
                 if report.bytes.len() as u64 == report.length &&
+                        batch.allows(rule, report.id, &report.bytes) &&
                         rule.matches_nfs_frame(flow, reverse, report.kind, &report.bytes) &&
                         rule.frame_alert(flow, reverse, counts) {
                     output.application_frame(Event { flow, protocol: "nfs", number, reverse,

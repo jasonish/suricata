@@ -376,6 +376,7 @@ impl State {
         let stream = if transport == 1 && (end.is_some() || self.transactions.iter().any(|tx| tx.pending(side))) {
             crate::frames::inspect_stream_end(flow, side, "enip", end, rules.iter().enumerate())
         } else { None };
+        let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.iter().enumerate() {
             if !rule.header.enip {
                 if let Some(view) = stream.as_ref().filter(|s| s.matched(rank)) {
@@ -383,12 +384,13 @@ impl State {
                 }
                 continue
             }
-            if rule.enip_frame().is_some() {
+            if let Some(kind) = rule.enip_frame() {
                 // Alert order is by decreasing transaction ID. Multiple
                 // items within a transaction retain their wire order.
                 for tx in self.transactions.iter().rev().filter(|tx| tx.pending(side)) {
                     for frame in &tx.frames[side] {
-                        if !rule.matches_enip(flow, tx, reverse, Some(frame)) { continue }
+                        if frame.kind != kind || !batch.allows(rule, frame.id, frame.bytes()) ||
+                                !rule.matches_enip(flow, tx, reverse, Some(frame)) { continue }
                         if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
                         output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: Some(frame) })?;
                     }

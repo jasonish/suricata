@@ -7,7 +7,8 @@ import tempfile
 
 from check_directions import fixture
 from check_ftp_upgrade import CONFIG as BASE
-from transaction_replay import compare_replay
+from check_protocol_packets import compare_order, ordered
+from transaction_replay import compare_replay, replay
 
 
 CONFIG = BASE.replace("        - ftp\n", "        - http\n        - quic\n")
@@ -121,6 +122,62 @@ def frame_rules(app, port, needle):
     return "".join(rows)
 
 
+TYPED_FRAMES = (
+    ("ldap-bind", "tcp", "ldap.pdu", "|00|"),
+    ("dcerpc/dce-logging", "dcerpc", "dcerpc.pdu", "|00|"),
+    ("mqtt-frames", "mqtt", "mqtt.pdu", "|00|"),
+    ("issue-9190-nfs-partial-reply-error", "nfs", "nfs.rpc.pdu", "|00|"),
+    ("smb2-07-frames", "smb", "smb2.pdu", "|fe|SMB"),
+    ("imap", "tcp", "imap.pdu", "|20|"),
+    ("telnet/telnet-01", "telnet", "telnet.pdu", "|20|"),
+    ("enip-frames", "enip", "enip.pdu", "|00|"),
+    ("rfb-frames", "rfb", "rfb.pdu", "|00|"),
+    ("sip-tcp-body-frames", "sip", "sip.pdu", "SIP"),
+    ("sip-body-frames", "sip", "sip.pdu", "SIP"),
+    ("tls-alpn-log-detect-02", "tls", "tls.pdu", "|03|"),
+    ("ssh-frames", "ssh", "ssh.record.pdu", "|00|"),
+    ("smtp-frames-offset-01", "smtp", "smtp.command_line", "MAIL"),
+    ("websocket", "websocket", "websocket.pdu", "|81|"),
+    ("alert-testmyids-frames", "http", "http1.request", "|20|"),
+    ("http2-frames", "tcp", "http2.pdu", "|00|"),
+    ("dns-over-http2", "tcp", "doh2.pdu", "|00|"),
+)
+
+
+def typed_frame_rules(header, field, needle):
+    rows = []
+    prefix = 'flow:to_server; ' if field == 'http1.request' else ''
+    for sid in range(1, 13):
+        pattern = needle if sid in (1, 12) else f"unmatched-{sid}"
+        modifier = " nocase;" if sid % 2 == 0 else ""
+        rows.append(f'alert {header} any any -> any any ({prefix}frame:{field}; '
+                    f'content:"{pattern}";{modifier} sid:{sid};)\n')
+    return "".join(rows)
+
+
+def typed_checks(rust, root):
+    # The exhaustive Rust matcher is an independent check on the search.
+    # A C comparison also exercises the parser and the frame logger.
+    (root / "check.yaml").write_text(CONFIG)
+    count = alerts = 0
+    for case, header, field, needle in TYPED_FRAMES:
+        (root / "test.rules").write_text(typed_frame_rules(header, field, needle))
+        for mode, inline in product(("single", "full"), (False, True)):
+            args = [*OPTIONS, "--set", f"detect.sgh-mpm-context={mode}"]
+            if inline:
+                args.append("--simulate-ips")
+            count += 1
+            fast, stats = replay(rust, root, case, root / f"indexed-{count}", args)
+            slow, original = replay(rust, root, case, root / f"scalar-{count}",
+                                    [*args, "--qa-skip-prefilter"])
+            compare_order(case, ordered(slow), ordered(fast))
+            assert stats == original, (case, mode, inline, stats, original)
+            hits = Counter(e["alert"]["signature_id"] for e in fast if "alert" in e)
+            assert hits[1] and hits == {1: hits[1], 12: hits[1]}, (case, mode, inline, hits)
+            alerts += sum(hits.values())
+    print(f"Matched {count} indexed and exhaustive frame checks with {alerts} ordered alerts")
+
+
 def frame_checks(reference, rust, root):
     (root / "check.yaml").write_text(CONFIG)
     profiles = [("single", None), ("full", None), ("single", "no"), ("full", "yes")]
@@ -151,6 +208,7 @@ def check(reference, rust):
         (root / "test.yaml").write_text("pcap: input.pcap\n")
         fixture(root / "input.pcap")
         frame_checks(reference, rust, root)
+        typed_checks(rust, root)
         total = Counter()
         number = 0
         for fields, case in ((HTTP, root), (H2, "http2-basic"), (MIXED, "ja4-rules")):

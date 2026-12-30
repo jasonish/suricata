@@ -338,6 +338,7 @@ impl State {
         if let Some(history) = flow.payloads.as_mut().filter(|_| !batch.stream) {
             history.frame_progress(dir, consumed, oldest);
         }
+        let mut candidates = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.http_frame_rules() {
             if let Some(stream) = view.as_ref().filter(|v| v.matched(rank)) {
                 stream.alert(flow, number, rule, counts, output)?;
@@ -347,7 +348,9 @@ impl State {
                 let Some(start) = report.start else { continue };
                 let frame = report.message;
                 let matched = if frame.gaps.is_empty() {
-                    rule.matches_frame_window(flow, reverse, &report.data[start..], start)
+                    let bytes = &report.data[start..];
+                    candidates.allows(rule, report.id, bytes) &&
+                        rule.matches_frame_window(flow, reverse, bytes, start)
                 } else {
                     rule.matches_http_regions(flow, reverse, frame, start)
                 };

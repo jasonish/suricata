@@ -445,6 +445,7 @@ impl State {
             }
             if view.is_some() || !windows.is_empty() || !pending.is_empty() {
                 // Apply packet alert limits in signature order across buffer types.
+                let mut batch = crate::rules::FrameBatch::new(flow, dir == 1);
                 for (rank, rule) in rules.ranked_smtp() {
                     match rule.smtp_frame {
                         Some("stream") => {
@@ -454,11 +455,14 @@ impl State {
                         }
                         Some("data") => {
                             for frame in &windows {
+                                if !batch.allows(rule, frame.id as u64, &frame.bytes) { continue }
                                 self.emit_frame(frame, flow, number, rule, counts, output)?;
                             }
                         }
                         Some(_) => {
                             for frame in &pending {
+                                if rule.smtp_frame != Some(frame.kind) ||
+                                        !batch.allows(rule, frame.id as u64, &frame.bytes) { continue }
                                 self.emit_frame(frame, flow, number, rule, counts, output)?;
                             }
                         }

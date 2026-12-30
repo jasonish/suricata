@@ -1202,6 +1202,7 @@ impl State {
             let pending = &self.decoders[dir].pending;
             let mut order: Vec<_> = (0..pending.len()).collect();
             order.sort_by_key(|&i| std::cmp::Reverse(pending[i].tx));
+            let mut batch = crate::rules::FrameBatch::new(flow, dir == 1);
             for (rank, rule) in rules.h2_frames() {
                 let Some(section) = rule.h2_section(self.doh2) else { continue };
                 if flow.transaction_passed(rank) || !rule.http_candidate(rules.rules, flow.ports[1], dir == 1, 2) { continue }
@@ -1213,6 +1214,7 @@ impl State {
                     let (bytes, offset) = frame.inspection(section);
                     if bytes.is_empty() { continue }
                     if rule.frame.is_some() && rule.header.doh2 == self.doh2 {
+                        if !batch.allows(rule, frame.ids[section as usize], bytes) { continue }
                         if !rule.matches_h2_frame(frame) || !rule.matches_h2(flow, tx, dir, self.doh2) { continue }
                     } else if !rule.matches_frame_window(flow, dir == 1, bytes, offset) {
                         continue

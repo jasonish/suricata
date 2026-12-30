@@ -140,6 +140,7 @@ impl State {
                     id: pdu.id + u64::from(self.frames.pdu), ..pdu });
             }
         }
+        let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.iter().enumerate() {
             if !rule.header.telnet {
                 if let Some(view) = stream.as_ref().filter(|s| s.matched(rank)) {
@@ -148,7 +149,8 @@ impl State {
                 continue
             }
             for &frame in &frames {
-                if !rule.matches_telnet(flow, reverse, frame) { continue }
+                if rule.telnet_frame().is_some_and(|kind| kind != frame.kind) || !batch.allows(rule, frame.id, frame.bytes) ||
+                        !rule.matches_telnet(flow, reverse, frame) { continue }
                 if !rule.frame_alert(flow, reverse, counts) { continue }
                 output.application_frame(Event { flow, protocol: "telnet", number, reverse, frame, rule: Some(rule) })?;
             }

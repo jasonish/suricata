@@ -23,7 +23,7 @@ pub(crate) use groups::{startup as report_groups, FirewallStreams};
 mod prefilter;
 mod payload;
 mod plugin;
-pub(crate) use prefilter::{FrameCandidates, BodyHistory, HttpBody, Compiled, FinalInspection, PacketInspection, Selection};
+pub(crate) use prefilter::{FrameBatch, FrameCandidates, BodyHistory, HttpBody, Compiled, FinalInspection, PacketInspection, Selection};
 mod sequence;
 mod uploads;
 pub(crate) use uploads::{FileSide, UploadProgress};

@@ -299,6 +299,7 @@ impl State {
             let reverse = dir == 1;
             // The two EOF deliveries each have their own packet alert queue.
             // Rules are ranked, and equal ranks visit newest transactions first.
+            let mut batch = crate::rules::FrameBatch::new(flow, reverse);
             for (rank, rule) in rules.iter().enumerate() {
                 if !rule.header.websocket {
                     if let Some(view) = stream.as_ref().filter(|s| s.matched(rank)) {
@@ -306,11 +307,16 @@ impl State {
                     }
                     continue
                 }
+                let part = rule.websocket_frame();
                 for tx in pending.iter().rev() {
+                    if let Some(part) = part {
+                        let (_, id, _, bytes) = tx.frame(part);
+                        if !batch.allows(rule, id, bytes) { continue }
+                    }
                     if !rule.matches_websocket(flow, tx, reverse) { continue }
                     // The frame logger receives the parser's one-based ID.
                     // A transaction alert uses the engine's zero-based ID.
-                    let frame = rule.websocket_frame().map(|part| (tx, part));
+                    let frame = part.map(|part| (tx, part));
                     let id = tx.id as usize + usize::from(frame.is_some());
                     if !rule.scoped_alert(flow, reverse, counts, id, &tx.bits) { continue }
                     let detail = if frame.is_some() {

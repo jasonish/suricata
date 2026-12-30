@@ -173,6 +173,7 @@ impl State {
             }
             return Ok(())
         }
+        let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (index, rule) in rules.iter().enumerate() {
             if let Some(view) = preview.as_ref().filter(|v| v.matches.binary_search(&index).is_ok()) {
                 if rule.frame_alert(flow, reverse, counts) {
@@ -182,6 +183,7 @@ impl State {
             }
             if rule.hook().is_some() { continue }
             for frame in &frames[..inspect] {
+                if rule.rfb_frame() && !batch.allows(rule, frame.id as u64, &frame.bytes) { continue }
                 if !rule.matches_rfb(flow, &self.tx, reverse, &frame.bytes) { continue }
                 if !rule.rfb_frame() {
                     if self.alerted.contains(&rule.sid) { continue }

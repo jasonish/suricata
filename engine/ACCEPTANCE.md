@@ -8794,3 +8794,21 @@ with its configured depth.
   builds. All 5,315 Cargo tests passed, including 4,521 engine tests.
   Clippy, the CLI comparison and inventory passed. Other typed frame
   searches still require separate coverage.
+
+### Search queued frames in inspection order · 2026-12-29
+
+- v3825 derives a candidate set per inspection window. Thresholds,
+  rule actions and logging still run in signature order. Compare
+  local and shared settings with the exhaustive Rust matcher across
+  18 captures and two inspection modes. All 72 profiles matched in
+  target/f3825-mpm_sharing.log. Three frame unit tests and all 5,316
+  Cargo tests passed, with Clippy warnings denied.
+- At v3824, 44 of 60 added C comparisons matched. The other 16 gave
+  the same records on v3822. See target/fc3824.log. The enip-frames
+  capture starts midstream. With pickup enabled the reference logs
+  266 more passive CIP frames. A dedicated CIP rule also alerts on
+  those frames. See target/ec3824.log. The RFB worker injection count,
+  SMB flow retirement and WebSocket upgrade order also differ. Four
+  further HTTP/2 upgrade checks in target/hfc3825.log show the same
+  ordering issue. These comparisons include the HTTP logger, flow
+  records and worker counters beyond the existing frame suite.

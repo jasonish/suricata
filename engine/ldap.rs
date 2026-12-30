@@ -534,6 +534,7 @@ impl State {
             }
             return Ok(())
         }
+        let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (index, rule) in rules.iter().enumerate() {
             if self.invalid { break }
             if let Some(view) = preview.as_ref().filter(|v| v.matches.binary_search(&index).is_ok()) {
@@ -544,7 +545,8 @@ impl State {
             }
             if !rule.inspects_frame("ldap", "pdu") { continue }
             for record in self.frames.iter().filter(|r| r.reverse == reverse) {
-                if rule.matches_frame(flow, reverse, &record.data) &&
+                if batch.allows(rule, record.id, &record.data) &&
+                        rule.matches_frame(flow, reverse, &record.data) &&
                         rule.inspect_application(flow, reverse, counts, record.tx) {
                     // The frame carries a one-based identifier. Alert
                     // metadata uses that exact identifier to look up a

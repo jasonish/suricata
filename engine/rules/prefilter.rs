@@ -8,7 +8,7 @@ mod dns;
 mod endpoints;
 mod frame;
 pub(super) use frame::Binding;
-pub(crate) use frame::FrameCandidates;
+pub(crate) use frame::{FrameBatch, FrameCandidates};
 mod headers;
 mod http;
 pub(crate) use http::{BodyHistory, HttpBody};

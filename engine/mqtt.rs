@@ -651,6 +651,7 @@ impl Frames {
         } else if let Some(stream) = &mut flow.streams[dir] {
             stream.slide_frame(flow.progress[1 - dir].last_ack());
         }
+        let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.mqtt() {
             if let Some(view) = preview.as_ref().filter(|v| v.matched(rank)) {
                 view.alert(flow, number, rule, counts, output)?;
@@ -659,6 +660,7 @@ impl Frames {
             if self.failed { continue }
             for frame in &self.queued {
                 if frame.kind != kind || frame.data.is_empty() ||
+                        !batch.allows(rule, frame.id, &frame.data) ||
                         !rule.matches_mqtt_frame(flow, reverse, &frame.data) { continue }
                 if !rule.frame_alert(flow, reverse, counts) { continue }
                 output.application_frame(Event { flow, number, reverse, protocol: "mqtt",

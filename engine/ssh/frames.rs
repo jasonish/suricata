@@ -49,11 +49,13 @@ impl Records {
 
     pub fn matches(&self, dir: usize, flow: &Flow, rules: Selection<'_>, inline: bool, hits: &mut Hits) {
         let right = self.received(flow, dir);
+        let mut batch = crate::rules::FrameBatch::new(flow, dir == 1);
         for (_, rule) in rules.ssh() {
             let Some(kind) = rule.ssh_frame else { continue };
             for item in self.queue.iter().filter(|f| f.kind == kind) {
                 let Some(start) = item.window(inline) else { continue };
-                if !rule.ssh_record_window(&item.bytes[start..], start) { continue }
+                if !batch.allows(rule, item.id, &item.bytes[start..]) ||
+                        !rule.ssh_record_window(&item.bytes[start..], start) { continue }
                 let mut marked = Vec::new();
                 let view = item.view(self.left, right, None, &mut marked);
                 hits.entry((rule.gid, rule.sid)).or_default().push(Some(Frame {

@@ -96,7 +96,13 @@ layouts or every registered buffer override.
 
 `detect.mpm.frame.shared` selects a common search per protocol and
 frame type or one per transport, direction and port group. This covers
-TCP stream frames and DNS, mDNS and LLMNR PDUs. An untransformed
+TCP streams, DNS-family PDUs and named application frames. A batch
+can contain several frames on the same packet. Keep hit masks by frame
+ID and byte window while visiting the signatures in rank order. A new
+window invalidates the previous mask. After 1,024 entries or 32,768
+allocated mask words, further lookups use the scalar path. No hits
+survive the delivery. Gaps in SMB and HTTP/1 messages retain the
+separate region checks. An untransformed
 required literal can select a candidate. Groups with fewer than eight
 eligible patterns, unsupported views and searches with too many
 overlapping hits use scalar matching. Every surviving signature still

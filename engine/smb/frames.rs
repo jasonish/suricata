@@ -124,8 +124,13 @@ impl Frames {
         let mut matches = Vec::new();
         if cursor < span.len() && (complete || self.inline || span.head.len() >= cursor + 2500) {
             let window = span.skip(cursor);
-            matches.extend(rules.smb().filter_map(|(idx, r)|
-                r.matches_smb_frame(flow, dir != 0, kind, window, complete, cursor).then_some(idx)));
+            // A complete span with a hole can also match its tail.
+            // Never exclude it from the separate scalar checks.
+            let mut candidates = crate::rules::FrameCandidates::new(flow, dir != 0, window.head);
+            matches.extend(rules.smb().filter_map(|(idx, r)| {
+                if r.smb_frame() == Some(kind) && window.gap == 0 && !candidates.allows(r) { return None }
+                r.matches_smb_frame(flow, dir != 0, kind, window, complete, cursor).then_some(idx)
+            }));
             if let Some(open) = &mut side.partial {
                 let next = if complete { span.len() } else if self.inline {
                     span.head.len().saturating_sub(2500)

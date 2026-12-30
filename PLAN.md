@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Search queued frames in inspection order
+
+- v3825 applies detect.mpm.frame.shared to the remaining typed frame
+  families. All 72 indexed and exhaustive comparisons preserved the
+  same 5,428 ordered alerts. The 675 fixed cases still pass.
+- Additional C comparisons exposed pre-existing differences in
+  connected CIP frames with stream.midstream enabled, RFB shutdown
+  work, SMB flow timing and the order of HTTP switch logs. Preserve
+  the failures and check them independently of search grouping.
+
 ### 2026-12-29 · Frame searches on streams and DNS messages
 
 - v3822 shares literal searches per frame or splits them by transport,

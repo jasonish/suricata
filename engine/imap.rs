@@ -522,6 +522,7 @@ impl ImapState {
         }
         // A response can have several independently matchable PDUs. Keep
         // frames parsed on a peer ACK until their own direction runs.
+        let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.iter().enumerate() {
             if let Some(view) = preview.as_ref().filter(|v| v.matched(rank)) {
                 view.alert(flow, number, rule, counts, output)?;
@@ -529,6 +530,7 @@ impl ImapState {
             if !rule.imap_frame() { continue }
             for &frame in &ordered {
                 let Some(data) = frame.window(inline, closed) else { continue };
+                if !batch.allows(rule, frame.id, data) { continue }
                 let tx = frame.tx.and_then(|id| self.guess(id));
                 if !rule.matches_imap_frame(flow, tx, reverse, Some(data), frame.progress) { continue }
                 let times = candidates.get(&(frame.id, rank)).copied().unwrap_or(1);

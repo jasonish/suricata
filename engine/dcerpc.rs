@@ -607,6 +607,7 @@ impl State {
             // association cannot generate new frame alerts at shutdown.
             if let Some(peer) = &mut flow.streams[1 - dir] { peer.take_frame(); }
         } else {
+            let mut batch = crate::rules::FrameBatch::new(flow, reverse);
             for (rank, rule) in rules.iter().enumerate() {
                 if let Some(view) = stream.as_ref().filter(|v| v.matched(rank)) {
                     view.alert(flow, number, rule, counts, output)?;
@@ -614,7 +615,8 @@ impl State {
                 let Some(kind) = rule.dcerpc_frame().or_else(|| rule.related_frame("dcerpc")) else { continue };
                 for captured in &self.frames[dir] {
                     let Some(frame) = captured.views(self.enabled).find(|f| f.kind == kind) else { continue };
-                    if rule.matches_dcerpc_frame(flow, reverse, frame.bytes) &&
+                    if batch.allows(rule, frame.id, frame.bytes) &&
+                            rule.matches_dcerpc_frame(flow, reverse, frame.bytes) &&
                             rule.frame_alert(flow, reverse, counts) {
                         output.application_frame(FrameEvent { flow, protocol: "dcerpc", reverse,
                             number, frame, rule: Some(rule) })?;

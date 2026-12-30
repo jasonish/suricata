@@ -174,6 +174,9 @@ Five pattern sharing cases override one registered buffer at a time in
 HTTP/1, HTTP/2, TLS and QUIC. They test both the appearance and removal
 of alerts in another transport group. The larger check_mpm_sharing.py
 comparison covers YAML and command-line precedence in both global modes.
+It compares 18 more typed frame captures against the exhaustive Rust
+matcher. Both paths preserve packet and per-flow ordering and counters.
+This isolates search regressions even where C frame delivery differs.
 The NFS cases exercise filename eviction, a segmented CREATE at the
 metadata limit, an oversized NFSv2 READ and partial responses at 4 KiB
 of stream depth in passive and simulated inline modes. The larger

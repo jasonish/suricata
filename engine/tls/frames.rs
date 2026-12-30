@@ -300,6 +300,7 @@ impl Frames {
             self.pending.insert(0, stream);
         }
         // Alert priority precedes frame order for records in one delivery.
+        let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (index, rule) in rules.ranked_tls_frames() {
             if let Some(view) = preview.as_ref().filter(|v| v.matches.binary_search(&index).is_ok()) {
                 if rule.frame_alert(flow, reverse, counts) {
@@ -311,7 +312,8 @@ impl Frames {
             for report in &self.pending {
                 if rule.tls_frame != Some(report.kind) { continue }
                 let Some(start) = report.window(self.inline) else { continue };
-                if !rule.matches_frame_window(flow, reverse, &report.bytes[start..], start) { continue }
+                if !batch.allows(rule, report.id, &report.bytes[start..]) ||
+                        !rule.matches_frame_window(flow, reverse, &report.bytes[start..], start) { continue }
                 if !rule.frame_alert(flow, reverse, counts) { continue }
                 let mut marked = Vec::new();
                 let frame = report.view(self.left, record_end, self.missing_from, &mut marked);
