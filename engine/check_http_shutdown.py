@@ -131,12 +131,12 @@ def mixed_gaps(root, tests):
             yield f"http-gap-history-{group}-{limit}-{minimum}-{mode}", args, *COUNTERS
 
 
-def sticky_connections(tests, wanted):
+def sticky_connections(tests, wanted, case="http-sticky-location"):
     # Select both directions by the first packet in the SV capture.
     # Keep each original record header, timestamp, checksum and payload.
     from check_pcap_history import packets
 
-    source = tests / "http-sticky-location/http-sticky-location.pcap"
+    source = tests / case / f"{case}.pcap"
     with source.open("rb") as handle:
         header = handle.read(24)
     assert header[:4] == b"\xd4\xc3\xb2\xa1" and struct.unpack_from("<I", header, 20)[0] == 1
@@ -150,44 +150,54 @@ def sticky_connections(tests, wanted):
         if number in wanted:
             assert key not in selected
             selected[key] = number
-            records[number] = []
+            records[number] = {}
         if key in selected:
-            records[selected[key]].append(struct.pack("<4I", *fields) + data)
+            records[selected[key]][number] = struct.pack("<4I", *fields) + data
     assert records.keys() == set(wanted)
     return header, records
 
 
-def sparse_http(root, tests):
+def sparse_rules():
     from check_frames import http_frame_rules
 
+    frames, stream = http_frame_rules()
+    raw = 'alert tcp any any -> any any (content:"HTTP"; sid:3;)\n'
+    all_rules = frames + stream + raw.replace("sid:3", "sid:4")
+    return {"raw": raw, "messages": frames, "both": frames + raw, "frames": frames + stream,
+            "all": all_rules, "empty": ""}
+
+
+def sparse_profiles(name, chunks, cache=False):
+    for chunk, mode in product(chunks, ("ids", "ips")):
+        args = ["--no-random", "--init-errors-fatal", "-k", "none"]
+        if chunk:
+            for side in ("toserver", "toclient"):
+                args.extend(["--set", f"stream.reassembly.{side}-chunk-size={chunk}"])
+        if mode == "ips":
+            args.append("--simulate-ips")
+        counters = (*COUNTERS, "tcp.segment_from_cache") if cache else COUNTERS
+        yield f"{name}-{chunk or 'default'}-{mode}", args, *counters
+
+
+def sparse_http(root, tests):
     # Missing requests, stale FIN/ACKs, an out-of-order response and
     # server resets. HTTP and raw inspection share the same TCP window.
     streams = (1190, 195, 3363, 8282)
     resets = (1214, 2677, 3226, 6925, 7021, 7168, 7559, 7618)
     header, records = sticky_connections(tests, (*streams, *resets, 11475))
-    frames, stream = http_frame_rules()
-    raw = 'alert tcp any any -> any any (content:"HTTP"; sid:3;)\n'
-    all_rules = frames + stream + raw.replace("sid:3", "sid:4")
-    groups = {"raw": raw, "messages": frames, "both": frames + raw, "frames": frames + stream,
-              "all": all_rules, "empty": ""}
+    groups = sparse_rules()
+    frames, raw = groups["messages"], groups["raw"]
     base = ["--no-random", "--init-errors-fatal", "-k", "none"]
     (root / "test.yaml").write_text(CONFIG)
     for first, packets in records.items():
-        (root / "test.pcap").write_bytes(header + b"".join(packets))
+        (root / "test.pcap").write_bytes(header + b"".join(packets.values()))
         name = f"http-sparse-{first}"
         for group, rules in groups.items():
             (root / "test.rules").write_text(rules)
             chunks = [0]
             if first in streams and group in ("raw", "both", "all"):
                 chunks.extend((128, 2048, 8192))
-            for chunk, mode in product(chunks, ("ids", "ips")):
-                args = base.copy()
-                if chunk:
-                    for side in ("toserver", "toclient"):
-                        args.extend(["--set", f"stream.reassembly.{side}-chunk-size={chunk}"])
-                if mode == "ips":
-                    args.append("--simulate-ips")
-                yield f"{name}-{group}-{chunk or 'default'}-{mode}", args, *COUNTERS
+            yield from sparse_profiles(f"{name}-{group}", chunks)
         if first in resets:
             for direction in ("to_server", "to_client", "no_stream"):
                 (root / "test.rules").write_text(raw.replace("content:", f"flow:{direction}; content:"))
@@ -198,6 +208,57 @@ def sparse_http(root, tests):
     # the four close packets. The unmodified case is already above.
     (root / "test.rules").write_text(frames)
     for mask in range(1, 16):
-        kept = (p for i, p in enumerate(records[1190]) if not (53 <= i < 57 and mask & (1 << (i - 53))))
+        kept = (p for i, p in enumerate(records[1190].values()) if not (53 <= i < 57 and mask & (1 << (i - 53))))
         (root / "test.pcap").write_bytes(header + b"".join(kept))
         yield f"http-sparse-1190-omit-{mask}", base, *COUNTERS
+
+
+def sparse_shutdown(root, tests):
+    from check_application_records import HTTP_GAPS
+
+    groups = sparse_rules()
+    paired = ("raw", "messages", "both")
+    trace = CONFIG.replace("alert, flow, stats,", "alert, flow, stats, {stream: {all: yes}},")
+    assert CONFIG != trace
+
+    # The HTTP rules also register raw consumers on other TCP sessions.
+    # Check the actual trace flags as well as descriptor reuse after TLS
+    # gives up parsing one side of a connection with missing data.
+    header, records = sticky_connections(tests, (395, 4371, 4499, 6246))
+    for first, packets in records.items():
+        (root / "test.pcap").write_bytes(header + b"".join(packets.values()))
+        for group, config in product(paired, ("trace", "chunks")):
+            (root / "test.rules").write_text(groups[group])
+            (root / "test.yaml").write_text(trace if config == "trace" else CONFIG)
+            chunks = (0,) if config == "trace" else (128, 2048, 8192)
+            yield from sparse_profiles(f"tls-gap-{first}-{group}", chunks, cache=True)
+
+    # A pending response at timeout can release both a frame alert
+    # and a raw alert on the same synthetic packet.
+    (root / "test.yaml").write_text(CONFIG)
+    header, records = sticky_connections(tests, (8282,), case="http-sticky-server")
+    (root / "test.pcap").write_bytes(header + b"".join(records[8282].values()))
+    for group, rules in groups.items():
+        (root / "test.rules").write_text(rules)
+        yield from sparse_profiles(f"http-server-8282-{group}", (0,), cache=True)
+
+    # Two reordered responses close just before the next connection
+    # needs their segments. Individually each connection takes the same
+    # number of descriptors even if the release happens too late.
+    header, records = sticky_connections(tests, (6269, 6289, 6330))
+    for firsts in ((6269, 6330), (6289, 6330), (6269, 6289, 6330)):
+        merged = sorted(p for n in firsts for p in records[n].items())
+        (root / "test.pcap").write_bytes(header + b"".join(wire for _, wire in merged))
+        label = "-".join(map(str, firsts))
+        for group in paired:
+            (root / "test.rules").write_text(groups[group])
+            yield from sparse_profiles(f"http-reuse-{label}-{group}", (128, 512, 2048), cache=True)
+
+    # Keep unmodified captures as a cross-check of unrelated streams,
+    # counters and event order, including records at shutdown.
+    for capture in HTTP_GAPS:
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        for group in paired:
+            (root / "test.rules").write_text(groups[group])
+            label = capture.split("/")[0]
+            yield from sparse_profiles(f"{label}-{group}", (0, 128, 2048), cache=True)

@@ -1603,6 +1603,17 @@ impl Inspection {
             let ack = flow.session.segments.as_ref().filter(|s| s.sparse(dir))
                 .map(|_| side.acknowledged_edge(flow.progress[1 - dir].last_ack()));
             side.raw_progress = view.progress(side.raw_progress, ack);
+            // StreamReassembleRawUpdateProgress uses the application
+            // cursor when inline inspection reports zero progress. A
+            // packet can fill the leading hole before the peer ACKs it.
+            // The parser can then consume the entire contiguous run.
+            if side.raw_progress == 0 && trigger.is_some() && !flow.session.disable_raw {
+                if flow.app_error.is_some() || flow.detection.failed() {
+                    side.raw_progress = ack.unwrap_or(0);
+                } else if let Some(stream) = &flow.streams[dir] {
+                    side.raw_progress = stream.consumed as usize;
+                }
+            }
         }
         // Retain the inspection window and all unacknowledged bytes.
         // A single segment can exceed the window, and a retransmission

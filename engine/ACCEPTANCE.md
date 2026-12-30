@@ -9573,3 +9573,33 @@ target/rg23check3960.log and target/sv3960-*.log.
   part of the 267 isolated-connection cases. The HTTP raw group can
   keep an earlier frame preview through final logging, subject to the
   reassembly budget.
+
+### TCP buffer reuse and deferred HTTP alerts · 2026-12-30
+
+The two http-sticky SV captures agree on all 36 profiles with separate
+or combined HTTP message and TCP rules, passive or simulated inline
+inspection, and default, 128 or 2,048 byte chunks. The shutdown profile
+compares linked records and order plus application, alert, decoder, IPS,
+worker injection, TCP gap, urgent, pseudo, pool and cache counters.
+Of 485 connections in http-sticky-location, all matched on isolated
+pool acquisitions in the 128 byte inline case before the fix. The
+interleaved capture took 2,467 from the pool instead of 2,465. The
+responses on connections starting at packets 6269 and 6289 both filled a
+leading hole before the first ACK of the data. DetectRunCleanup advances
+a zero raw result to the application cursor, making the first segment
+available for the next connection after close. Both sides now use 2,465.
+
+When a TLS parser rejects a gap the C call passes a side index to a
+direction flag test. Both indices trigger raw inspection on the response.
+Normal completions keep their own direction. The four individual TLS
+flows include 24 EVE stream traces. The HTTP timeout cases preserve
+signature order between raw and frame alerts ahead of the earlier
+response anomaly.
+
+At v3995, target/rg23check3995.log shows 3,496 retained and 71 gained
+against f1ae91763a. All 3,369 prior inputs and outcomes are unchanged.
+Each of the 198 additions matched three runs of 1699232e2e. Use
+git diff --histogram on engine/regressions.json to see just additions.
+The root suite passed 5,337 tests, Clippy passed with warnings denied
+and 12 selected SV runs passed 833 checks including overlapping filters.
+See target/sv3995-*.log and target/tr3995-*.log for focused comparisons.

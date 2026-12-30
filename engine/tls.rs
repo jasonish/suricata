@@ -1743,7 +1743,11 @@ fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, c
             state.frame_gap = Some(flow.last_packet);
         }
         flow.gap[dir] = true;
-        flow.trigger_raw(dir);
+        // AppLayerParserParse passes a side index for an unsupported
+        // gap. StreamTcpReassembleTriggerRawInspection compares that
+        // index with STREAM_TOSERVER (4), so both values schedule
+        // the response. Ordinary record completions use their own side.
+        flow.trigger_raw(1);
         counts.tls_gaps += 1;
         // A leading gap retires the peer probe. A previously
         // identified stream can now account for the TLS flow.

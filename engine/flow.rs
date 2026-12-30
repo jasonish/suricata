@@ -479,8 +479,8 @@ impl Flow {
         else { None }
     }
 
-    pub(crate) fn failed_tls_gap(&self, dir: usize) -> bool {
-        self.gap[dir] && self.tls.is_some() && self.app_error.is_some()
+    pub(crate) fn failed_tls_gap(&self) -> bool {
+        self.gap.contains(&true) && self.tls.is_some() && self.app_error.is_some()
     }
 
     pub(crate) fn changing_from_http(&self) -> bool {

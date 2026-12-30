@@ -2835,6 +2835,15 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             // consuming an unacknowledged response.
             state.deliver_frames(flow, 0, None, rules, counts, output)?;
             captures.activate(flow, 0);
+            // The client timeout can report a gap on an earlier
+            // unmatched response. Its raw alerts precede that anomaly.
+            if state.request_gap_eof(flow) {
+                // EVE uses the active parser to rank raw and frame
+                // alerts on the same synthetic packet.
+                flow.http = Some(state);
+                captures.emit_raw(flow, 0, rules.rules, output)?;
+                state = flow.http.take().unwrap();
+            }
             state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
             flow.http = Some(state);
             captures.emit(flow, 0, rules.rules, output)?;

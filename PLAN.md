@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TCP buffer reuse and deferred HTTP alerts
+
+- When inline reassembly fills a hole before the first ACK, use the
+  parser cursor for a zero raw result. Retire both probes after parser
+  failure and preserve the reference response trigger on TLS gap errors.
+- Compare HTTP raw and frame alert order when timeout releases a pending
+  gap. All 3,567 fixed cases passed at v3995, with 71 gains in 198
+  additions. The 36 full-capture comparisons include small chunks and
+  both directions of TCP shutdown.
+
 ### 2026-12-30 · HTTP frames following missing requests
 
 - Preserve wire offsets for the initial hole and count missing bytes

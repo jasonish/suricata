@@ -743,7 +743,9 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // if the peer supplied the only protocol name.
     let consumed = (flow.session.asynchronous || flow.gap[dir]) &&
         flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
-    if !no_parser && !greeting && !switched && !settings && !consumed && !flow.failed_tls_gap(dir) &&
+    // A failed parser cannot use the peer's unresolved probe.
+    // Raw inspection still bounds release on each direction below.
+    if !no_parser && !greeting && !switched && !settings && !consumed && flow.app_error.is_none() &&
             !flow.detection.side_complete(dir) { return }
     if flow.http2.as_ref().is_some_and(|s| s.skipped_probe(dir)) { return }
     if dir == 1 && flow.tcp_state != "closed" && flow.smtp.as_ref().is_some_and(|s| s.hold_reply()) {

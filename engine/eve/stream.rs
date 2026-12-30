@@ -105,7 +105,10 @@ fn side(t: Trace, dir: usize) -> Value {
         true
     } else if let Some(raw) = raw {
         if masked {
-            flow.failed_tls_gap(dir) || trace.is_some_and(|s| s.raw_trigger(eof && !stopped))
+            // Unsupported TLS gaps schedule a response flush even
+            // when the gap occurred on the client side. A masked
+            // search cannot consume that notification.
+            dir == 1 && flow.failed_tls_gap() || trace.is_some_and(|s| s.raw_trigger(eof && !stopped))
         } else if flushing && http_switch {
             let ack = if flow.protocol_switching { peer.last_ack() } else { None };
             !inspected || (flow.protocol_switching || raw.triggered(dir)) && !raw.flush_ready(dir, ack)
@@ -151,14 +154,15 @@ fn side(t: Trace, dir: usize) -> Value {
             (closed && pending) || (flow.detection.side_complete(0) &&
                 (!smtp.request_pending() || flow.detection.failed_request() || closed))
         } else {
-            flow.detection.side_complete(1) || smtp.banner_replayed() || flow.app_error.is_some() ||
+            flow.detection.side_complete(1) || smtp.banner_replayed() ||
                 flow.session.received_reset(0) && (eof || !flow.session.reset_before_parse)
         }
     } else { flow.detection.side_complete(dir) ||
         both_fin && flow.nfs.as_ref().is_some_and(|s| s.closed_probe()) };
     let probe_gap = flow.gap[dir] && flow.streams[dir].as_ref().is_some_and(|s| s.leading_gap());
-    if completed || disabled || bypassed || flow.failed_tls_gap(dir) || probe_gap ||
-            flow.nfs.is_some() && flow.app_error.is_some() ||
+    // StreamTcpDisableAppLayer retires both protocol probes on
+    // parser failure, including a direction with no data yet.
+    if completed || disabled || bypassed || flow.app_error.is_some() || probe_gap ||
             eof && (flow.tls.is_some() && !current.at_depth() || flow.nfs.is_some() &&
                 flow.progress.iter().any(|s| s.stored_end.is_some())) {
         flags.push("appproto_detection_completed");

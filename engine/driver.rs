@@ -838,7 +838,7 @@ impl TimeoutCaptures {
         }
     }
 
-    pub(crate) fn emit(&mut self, flow: &mut Flow, dir: usize, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
+    pub(crate) fn emit_raw(&mut self, flow: &Flow, dir: usize, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
         if let Some(queue) = self.0[dir].take() {
             for item in queue.items {
                 if let AlertSource::Raw(context) = item.source {
@@ -846,6 +846,11 @@ impl TimeoutCaptures {
                 }
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn emit(&mut self, flow: &mut Flow, dir: usize, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
+        self.emit_raw(flow, dir, rules, output)?;
         if let Some(vars) = flow.vars.packet.take() {
             output.packet_vars(flow, dir == 1, None, &vars)?;
         }
