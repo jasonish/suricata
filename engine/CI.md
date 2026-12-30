@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 8,419 cases in
+then replays the 8,533 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -574,6 +574,10 @@ change to DoH2. Include HTTP/1, HTTP, HTTP/2, DoH2 and TCP signatures,
 paired requests and responses, and both file.data and http.response_body
 on the same traffic. The mixed logger order now includes the h2c to
 DoH2 transition as well as WebSocket and ordinary h2c.
+Another 114 reset cases track when an accepted TCP reset with a zero ACK
+releases a pending raw stream. Include established packets and stream
+size checks, both directions, positive and negative matches, stream
+traces and frame output, in passive and simulated IPS mode.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

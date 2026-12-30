@@ -1680,6 +1680,7 @@ app-layer:
     import check_midstream_delivery
     yield from check_midstream_delivery.cases(root, tests)
     yield from check_midstream_delivery.reset_cases(root)
+    yield from check_midstream_delivery.reset_ack_cases(root, tests)
     yield from check_midstream_delivery.trace_cases(root)
 
     import check_pass_stream

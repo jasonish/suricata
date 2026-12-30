@@ -3250,7 +3250,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) && !packet.payload.is_empty() ||
                         stream_events.contains(StreamEvents::CLOSEWAIT_PKT_BEFORE_LAST_ACK) ||
                         stream_events.contains(StreamEvents::PKT_BAD_WINDOW_UPDATE) ||
-                        stream_events.contains(StreamEvents::PKT_INVALID_ACK) ||
+                        packet.proto == Protocol::Tcp && stream_events.rejected_ack(packet.header[13]) ||
                         (matches!(flow.tcp_state, "established" | "syn_recv") && stream_events.contains(StreamEvents::FIN_OUT_OF_WINDOW)) ||
                         stream_events.contains(StreamEvents::THREE_ASYNC_WRONG_SEQ) ||
                         (flow.tcp_state == "syn_sent" && packet.proto == Protocol::Tcp &&

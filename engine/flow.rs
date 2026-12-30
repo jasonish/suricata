@@ -1759,10 +1759,7 @@ impl Table {
                 use crate::stream_events::StreamEvents;
                 let rejected = rejected_syn || flow.session.before_base || flow.early_peer_ack(p, reverse) ||
                     flow.session.events.contains(StreamEvents::PKT_BAD_WINDOW_UPDATE) ||
-                    // A reset with ACK zero can close a session while
-                    // still raising the generic invalid-ACK event.
-                    flow.session.events.contains(StreamEvents::PKT_INVALID_ACK) &&
-                        (flags & 4 == 0 || flow.session.events.contains(StreamEvents::RST_INVALID_ACK)) ||
+                    flow.session.events.rejected_ack(flags) ||
                     flow.session.events.contains(StreamEvents::CLOSEWAIT_FIN_OUT_OF_WINDOW) ||
                     flow.session.events.contains(StreamEvents::CLOSEWAIT_ACK_OUT_OF_WINDOW) ||
                     (matches!(flow.tcp_state, "established" | "syn_recv") &&

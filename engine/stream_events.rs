@@ -114,6 +114,13 @@ impl StreamEvents {
     pub fn empty(self) -> bool { self.0 == 0 }
     pub fn contains(self, required: Self) -> bool { self.0 & required.0 == required.0 }
 
+    // RST with a zero ACK can raise the generic event and still
+    // release previously acknowledged data before the stream closes.
+    pub(crate) fn rejected_ack(self, flags: u8) -> bool {
+        self.contains(Self::PKT_INVALID_ACK) &&
+            (flags & 4 == 0 || self.contains(Self::RST_INVALID_ACK))
+    }
+
     // Only errors returned by TCP state processing cause an inline
     // stream drop. Diagnostics such as a stale ACK can skip delivery
     // without rejecting the packet.

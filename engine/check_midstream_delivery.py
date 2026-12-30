@@ -79,6 +79,38 @@ def trace_cases(root):
                         yield f"trace-eof-{count}-{profile}-{rules}-{runmode}-{mode}", args, *COUNTERS
 
 
+def reset_ack_cases(root, tests):
+    # An accepted RST with zero ACK can carry a diagnostic. Ensure the
+    # pending stream match belongs to the reset instead of a timeout.
+    from check_frames import capture_path
+
+    path = (tests / "streamsize-rst-invalid-ack").resolve()
+    shutil.copyfile(capture_path(path), root / "test.pcap")
+    rules = {
+        "off": None,
+        "size": (path / "test.rules").read_text(),
+        "packet": "alert tcp any any -> any any (flow:established; sid:1;)\n",
+        "miss": 'alert tcp any any -> any any (flow:only_stream; content:"marker"; sid:1;)\n',
+    }
+    checks = ('content:"HTTP"', 'content:"GET"', 'content:"OK"', 'isdataat:1', 'content:!"marker"')
+    for direction in ("", "to_server,", "to_client,"):
+        for i, check in enumerate(checks):
+            name = direction.rstrip(",") or "either"
+            rules[f"{name}-{i}"] = f"alert tcp any any -> any any (flow:{direction}only_stream; {check}; sid:1;)\n"
+
+    for name, text in rules.items():
+        (root / "test.rules").write_text(text or "")
+        for log, extra in enumerate(("", "{stream: {all: yes}}, ", "frame, {stream: {all: yes}}, ")):
+            (root / "test.yaml").write_text(CONFIG.replace("alert, flow,", f"alert, {extra}flow,"))
+            for inline in (0, 1):
+                args = ["-k", "none", "--no-random", "--init-errors-fatal"]
+                if text is None:
+                    args.append("--disable-detection")
+                if inline:
+                    args.append("--simulate-ips")
+                yield f"reset-ack-{name}-{log}-{inline}", args, *COUNTERS, "tcp.segment_from_cache"
+
+
 def reset_cases(root):
     # A reset closes an established connection without adding a byte
     # to the parser input. Check the TCP sequence reported on the

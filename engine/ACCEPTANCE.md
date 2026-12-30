@@ -10044,3 +10044,18 @@ one extra packet default at shutdown in the latter. Both had one
 timeout packet. Nine Rust builds from v4058 to v4088 each logged 35.
 Keep the strict comparison and retain this difference. See also
 the original occurrence at 540286f7bf.
+
+### TCP inspection on an accepted reset with zero ACK · 2026-12-30
+
+A reset carrying a zero ACK can be accepted despite a generic invalid
+ACK diagnostic. The stream state handled that distinction already.
+Suppressing delivery in the driver delayed the match on previously
+acknowledged bytes until a spurious extra shutdown packet. Share the
+decision without accepting payload on the reset itself.
+
+All 8,533 cases in target/rg23stage4088.log matched. Of 207 gains
+against 0d083b437a, 174 cover the preceding HTTP change and 33 of
+114 additional cases cover resets. No previous match was lost.
+Unit tests and Clippy passed. The separate target/rr87-*.log checks
+matched counters across 34 captures, 408 pickup comparisons with
+103,773 alerts, 588 stream logging pairs and 2,112 shutdown cases.

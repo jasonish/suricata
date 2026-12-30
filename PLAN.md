@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TCP inspection on an accepted reset with zero ACK
+
+- Use the same ACK validity decision for TCP state and inspection. A
+  generic diagnostic alone does not reject a reset with a zero ACK.
+- All 8,533 fixed cases passed in target/rg23stage4088.log. Added 114
+  reset cases, with 33 gains. Continue one-sided TCP trace comparisons
+  with engine/check_tcp_pickup.py and engine/check_stream_logging.py.
+
 ### 2026-12-30 · HTTP switching headers and paired DNS responses
 
 - Scope aggregate response headers to complete HTTP/1 header blocks.
