@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Archive 6cfcf36406 passed 5,341 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 153 strict differences, 55 remained after projection and 17 matched a complete C repeat. The subsequent one-sided TCP change 938eb33b9b passed all 8,677 fixed comparisons. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
+| Last result | Archive 6cfcf36406 passed 5,341 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 153 strict differences, 55 remained after projection and 17 matched a complete C repeat. The later 5e882fbdc3 upgrade and frame change passed all 9,143 fixed comparisons. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,21 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-30 · Scoped upgrade actions, SMB cleanup and signal settings
+
+- ad22a3a8af checks installed signal dispositions under five logging
+  configurations. 9c9e3c9d2a keeps closed SMB requests and file counts
+  until peer inspection and fixes raw progress at a rejected retransmit.
+- 5e882fbdc3 separates request, response and carrier actions on HTTP
+  upgrades, including a packet-pass regression from 0d083b437a. Preserve
+  the raw cursor after a flow decision and cap pending WebSocket frames
+  separately from transactions. All 9,143 fixed records passed, 121
+  improved compared with v4105. The 8,829 earlier cases are unchanged.
+- The full paired pass at dfb72c04a2 finished. At 6cfcf36406 the stream
+  action comparison stopped at WebSocket. A flow reason in the resumed
+  segment suite also differed once. The full segment group passed on
+  repeat. See engine/ACCEPTANCE.md.
 
 ### 2026-12-30 · Clean release checks at 6cfcf36406
 

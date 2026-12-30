@@ -10095,3 +10095,50 @@ retained 38 differences after comparison with 12 or 24 complete C
 runs per case. The extra C alert on TLS policy 314 did not recur in
 the full transaction rerun. See target/hr88-transaction_hooks.log,
 target/stock4088rust.log and the evidence in COMPATIBILITY.md.
+
+### Scoped upgrade actions, SMB cleanup and signal settings · 2026-12-30
+
+- ad22a3a8af compares 54 startup profiles and 83 full logging
+  sequences. Inspect the live process signal masks during directory
+  replay for five settings, including overrides. No fatal signal was
+  raised. The Rust backtrace path still writes to standard error. See
+  target/signals4103-engine_logging.log.
+- 9c9e3c9d2a retains completed SMB requests until both inspection
+  groups advance. Closed files keep their count without retaining
+  contents. Reject a further compound request when the limit is full.
+  A retransmission entirely before the last ACK can still release
+  previously acknowledged raw data. Keep the gap cursor on inline
+  parser failure. 152 new fixed comparisons, 49 improved over v4092.
+  An intermediate change moved the CONNECT reset trace and was corrected
+  before commit. See target/rg23stage4105.log, target/sm4103-smb_*.log
+  and target/sc4101-*.log. The v4105 binary already included the
+  packet action reset committed in 5e882fbdc3.
+- The full paired run at dfb72c04a2 reached the inventory check.
+  The run at 6cfcf36406 stopped at WebSocket packet pass. C counted
+  seven matches, Rust six and both logged five alerts. The same
+  replay matched at 8d98a61ecf and differed from 0d083b437a. Resetting
+  packet actions between synthetic handoff packets restored the missing
+  match. Preserve flow decisions into the carrier. Capture the TCP
+  trace after each action and retain the cursor independently of the
+  data awaiting a streaming logger.
+- At 5e882fbdc3 the 240 handoff and 74 WebSocket batches add 314
+  expectations, each repeated three times on C. No change to prior
+  results. The 259 frame slots include a stream per direction and up
+  to 86 three-frame messages. A full list discards new frames until
+  the next delivery while logging every transaction. Passive drops can
+  defer file and frame output. Retain bounded WebSocket previews in
+  that case. At v4114 all 9,143 checks passed against 1699232e2e,
+  including 70 handoff and 51 batch gains over v4105. Cargo passed
+  5,343 tests and Clippy passed with warnings denied.
+- The separate comparison matched 4,620 stream actions, 62,257
+  records, 822 suppressed alerts, 588 stream logging pairs and 408
+  pickup pairs. HTTP range tests included 192 files and sidecars
+  and 90,112 bytes of HTTP/2 DATA. The AutoFP completion was attributed
+  to different eligible packets. The single worker used packet 114
+  on both builds. See target/wa4114-*.log and target/rg23stage4114.log.
+- The resumed 6cfcf36406 comparison stopped at one flow reason
+  in transform-base64-7296-app-8kb-1-1. An unchanged repeat passed
+  201 segment checks and all 2,550 application window comparisons
+  covering 1,314,784 records. The prior C samples in target/seg3732.log
+  also varied on that flow. Keep both outcomes in
+  target/paired4088-{after-stream,segment-repeat}.log.
