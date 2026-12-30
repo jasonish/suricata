@@ -216,9 +216,15 @@ fn tls_engines(rule: &Rule, selected: Option<&Content>,
         for reverse in [server_first, !server_first] {
             if !rule.group_direction(reverse) || dir.is_some_and(|d| d != reverse) { continue }
             let side = if reverse { "toclient" } else { "toserver" };
-            let engine = json!({"name":field.name(),"direction":side,"is_mpm":mpm,
-                "app_proto":"tls","progress":progress,"matches":checks});
-            add_engine(&mut engines, engine, transforms);
+            // A fingerprint alone on a generic header registers the
+            // same list with both transports. A second keyword can
+            // narrow that choice to one parser before this point.
+            for proto in ["tls", "quic"] {
+                if proto == "quic" && rule.header.proto.is_some() { continue }
+                let engine = json!({"name":field.name(),"direction":side,"is_mpm":mpm,
+                    "app_proto":proto,"progress":progress,"matches":checks});
+                add_engine(&mut engines, engine, transforms);
+            }
         }
     }
     engines.sort_by_key(engine_order);
@@ -420,7 +426,8 @@ fn declaration_order(rule: &Rule, list: &mut Vec<Value>, post: bool) {
 
 fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
                      mut contents: Option<&mut Vec<patterns::Entry<'a>>>) -> Value {
-    let proto = protocol(rule);
+    let shared_fingerprint = rule.header.tls && rule.header.proto.is_none();
+    let proto = if shared_fingerprint { "unknown" } else { protocol(rule) };
     let app = proto != "unknown" || rule.legacy_magic;
     let selected = selected_pattern(rule);
     // DNS PDU contents use a frame window even when their backing bytes
@@ -488,7 +495,7 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
     if app { flags.push("applayer"); }
     if packet { flags.push("need_packet"); }
     let event = !rule.stream_events.empty() || rule.needs_decoder_events();
-    if stream || rule.header.stream == Some(true) || (event && rule.header.stream_fallback) {
+    if stream || rule.header.stream == Some(true) || ((event || app || shared_fingerprint) && rule.header.stream_fallback) {
         flags.push("need_stream");
     }
     if selected.is_some_and(|c| c.negative) { flags.push("negated_mpm"); }

@@ -118,7 +118,8 @@ pub(super) fn write(rule: &Rule, row: &Value, config: &Config, warnings_only: bo
     }
     if !to_server && !to_client {
         warnings.push("Rule has no direction indicator.\n");
-    } else if to_server && to_client && !matches!(proto.as_str(), "pkthdr" | "ip" | "ip4" | "ipv4" | "ip6" | "ipv6" | "icmp") {
+    } else if to_server && to_client && (app != "unknown" ||
+            !matches!(proto.as_str(), "pkthdr" | "ip" | "ip4" | "ipv4" | "ip6" | "ipv6" | "icmp")) {
         warnings.push("Rule is inspecting both the request and the response.\n");
     }
     if rule.filestore && !config.iter().any(|(k, v)| k.ends_with(".file-store.enabled") &&

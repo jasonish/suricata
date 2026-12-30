@@ -919,7 +919,7 @@ impl Rule {
         }
         let (frame_filter, related) = frame_options::bind(&mut parsed, &name, header, options, vars)?;
         let mut events = app_events::resolve(&mut parsed, header, &name, options, vars, catalog.strict_events, analysis)?;
-        let inferred_at = inference::infer(&mut parsed, &name, generic_ip, options)?
+        let inferred_at = inference::infer(&mut parsed, &name, generic_ip, options, &catalog.detection.buffers)?
             .into_iter().chain(events.first).min();
         let paired_tcp = parsed.paired && name == "tcp" && inferred_at.is_none();
         let header = parsed;
