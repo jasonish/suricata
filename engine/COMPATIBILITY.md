@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `72c55eff5d` (v3803) builds without the retired C engine,
+The clean distribution at `37370d1605` (v3812) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,305 tests ran, including
-4,514 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,309 tests ran, including
+4,516 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 193,933 Rust lines, 241 C and header lines and
+The source audit counted 194,137 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3803.log`, `target/release3803.log` and `target/embed3803.log`
+See `target/clean3812.log`, `target/release3812.log` and `target/embed3812.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -265,6 +265,7 @@ done
 | 1b25c3f83f | v3785 | 1,263,909 | 160 | 58 | 19 | 39 |
 | e743c75d7e | v3791 | 1,263,913 | 162 | 60 | 20 | 40 |
 | 72c55eff5d | v3803 | 1,263,908 | 169 | 59 | 21 | 38 |
+| 37370d1605 | v3812 | 1,263,910 | 168 | 61 | 20 | 41 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -343,6 +344,31 @@ differences as complete cases. Of 2,400 final statistics trees,
 `target/pooled3803.json` and `target/statsstock3803.json`. The archive
 passed systemd swap and rollback and both guest delivery paths.
 See `target/vm3803-{unit,capture}.log`.
+
+At v3812 the strict survey recorded the same total number of events
+on both binaries. The 61 projected differences include 32 cases with
+flow retirement reasons and five with HTTP times. Twelve to 24
+additional C runs per case reproduced 20 complete Rust results.
+There were 2,240 differing final statistics trees across 34 fields
+among 2,400 pairs. See `target/pooled3812.json`, `target/changes3812.json`
+and `target/statsstock3812.json`.
+
+Of the 3,375 shared passes, 3,312 joint matches remained and two were
+gained. Four matches were lost. Independent C repeats reproduced
+the flowint and NFS results. The Modbus flow retirement reason and
+bug-6617 were still different after 12 repeats. Five SIP application
+counter changes all occurred in the additional C runs. Their complete
+records still differed. The full paired comparison at `37370d1605`
+also flagged bug-6617. An upload rule matched after the download had
+already truncated. Replaying earlier binaries traced the first
+difference to v3806 in `fd52782e9d`. Preserve the failed comparison
+in `target/paired3812.log`.
+
+The archive passed guest service replacement with rollback, AF_PACKET
+filters, XDP ownership, AF_XDP and NFQUEUE delivery. See
+`target/vm3812-{unit,capture}.log`. The v3812 AF_PACKET copy comparisons
+include startup and reconnect. The C two-worker V3 tap reconnect
+missed a return packet twice. That case still runs separately on Rust.
 
 ## Installed binary swap
 

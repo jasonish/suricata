@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 619 cases in
+then replays the 669 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -328,6 +328,11 @@ lengths across versions.
 Twenty-four cases check the multipart request bytes available to EVE
 with an active request body rule, a rule on a different port or only a
 file selector. Each runs in both passive and simulated inline mode.
+Two bug-6617 cases check file state, bytes and hash on the same alert
+as the file action. The passive capture reaches its limit before the
+rule runs. The inline replay checks the earlier decision.
+Another 48 check flow and transaction scope when a file closes before
+the rule match. Each case checks the next file on the same connection.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

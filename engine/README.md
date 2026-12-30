@@ -3917,3 +3917,12 @@ can save. The two 12,000 and 81,000 byte parts in the zero-overlap
 check remain visible in Rust. C logged only the first part with a
 128-byte minimum and 512-byte chunks. The paired window cases and the
 four separate Rust checks are in check_http_depth.py.
+
+A single ACK can release several chunks to HTTP before detection.
+The callback crossing the inspection limit can still select a longer
+file depth. A following callback at that limit closes the file. A
+filestore action on the same packet cannot reopen it. A transaction
+selection can save a closed file on that packet. Flow selection applies
+at the next parser update and retains the signature for the current
+match. Force-filestore still acts independently of those selections.
+See the bug-6617 and http-closed cases in check_regressions.py.

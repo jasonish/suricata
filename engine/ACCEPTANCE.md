@@ -8703,3 +8703,43 @@ packet cursor and provisional verdict private when summing worker stats.
   event timing. Replays through v3805 match C. Starting with v3806 the
   response file incorrectly grew after truncation. Keep the failure in
   `target/paired3812.log`.
+
+### Protect file closure across filestore decisions · 2026-12-29
+
+- `target/paired3812.log` caught bug-6617. The alert on packet 19
+  reported UNKNOWN and no SHA-256 followed by a 167,217-byte closed file
+  on packet 174. The reference reported the hash and a 4,096-byte
+  truncated file on packet 19. Independent single-worker replays were
+  equal at v3803 through v3805. The first difference was v3806. The
+  original rule stored uploads only. The same outcome also occurred with
+  a plain file selector on this download.
+- A file can reach several HTP callbacks in one packet before detection.
+  Leave the prefix eligible on the crossing callback. Once a later
+  callback sees that limit, keep the closure. v3815 fixed the original
+  comparison. Among 280 variants, 12 still stored a closed file under
+  flow scope. Of 576 short transfers a further 64 stored those files.
+  At v3816 both groups passed, as did 384 two-transaction cases.
+  See `target/httpscope{real,short,multi}3816.jsonl` for differences
+  (all empty). The committed depth test adds 96 checks of open and
+  closed files, following transactions, force-filestore and both modes.
+- `target/rgstage3816.log` preserved 636 matches and gained 33 over
+  b283bbeee4. Initial outcomes for the 50 new cases were identical on
+  three C runs. Reused the unchanged reference logs in
+  `target/paired3812.dir` for a diagnostic replay of nine Rust groups,
+  654 cases, in `target/quick3816-*.log`. The extended comparison
+  matched all three bug-6617 events and all 2,208 application counter
+  pairs. Other groups in `target/quick3816.log` retain the v3812
+  results. Cargo passed 5,310 tests, Clippy with warnings denied and
+  154 comparison tests passed.
+- For 37370d1605 the software service swap and rollback, guest
+  AF_PACKET, AF_XDP and NFQUEUE checks passed. In
+  `target/finalcopy3812-affinity.log` C pcap workers processed one
+  packet instead of two on immediate shutdown. The final batch check
+  still requires both. The unchanged retry in
+  `target/affRetry3812-affinity.log` passed all six initial and eight
+  idle and shutdown cases. The two offload failure checks and eight
+  setup checks passed. The C single-worker flow maintenance check at
+  v3783 also counted four refreshes instead of five once. The unchanged
+  repeat passed in `target/paired3783-after-poll.log` before a GRE flow
+  differed in reason and time. The overlay comparison passed on repeat
+  in `target/paired3783-after-overlay.log`.

@@ -1793,7 +1793,11 @@ impl State {
                             self.passive_drop |= switching;
                         }
                         if !rule.application_action(Some(id), flow, counts, decision) { continue }
-                        if rule.filestore && !tx.selected_file(reverse) { extend[dir] = true; }
+                        // One ACK can deliver several body callbacks before
+                        // detection runs. A clipped chunk is still eligible
+                        // for selection. A later callback at the limit has
+                        // already closed the file as truncated.
+                        if rule.filestore && !capped && !tx.selected_file(reverse) { extend[dir] = true; }
                         if select {
                             let start = self.parts.get(&id).map_or(0, |range| range.end);
                             let end = uploads.as_ref().map_or(0, |r| r.parts.len());
@@ -1806,20 +1810,27 @@ impl State {
                                 self.part_sids.entry((id, index)).or_default().push(rule.sid);
                             }
                         } else if let Some(scope) = rule.store_scope {
-                            if !scope.directions[dir] {
+                            // A flow selection reaches an existing file through
+                            // the next parser update. If it already closed,
+                            // retain the signature but only select later files.
+                            // Transaction selections reach the logger directly.
+                            let late = scope.flow && (reverse || !multipart) &&
+                                (capped || tx.file_complete(reverse));
+                            if !scope.directions[dir] || late {
                                 let matches = self.scope_matches.entry((id, reverse)).or_default();
                                 if !matches.contains(&rule.sid) { matches.push(rule.sid); }
                             }
-                            let selected = StoreSelection { first: id, number };
                             for (side, requested) in scope.directions.into_iter().enumerate() {
                                 if !requested { continue }
+                                let first = id + usize::from(late && side == dir);
+                                let selected = StoreSelection { first, number };
                                 if scope.flow {
                                     self.flow_storage[side].get_or_insert(selected);
                                 } else {
                                     self.tx_storage.entry((id, side == 1)).or_insert(selected);
                                 }
                             }
-                            if scope.directions[dir] {
+                            if scope.directions[dir] && !late {
                                 if upload {
                                     for index in first..files.map_or(0, <[_]>::len) {
                                         self.part_sids.entry((id, index)).or_default().push(rule.sid);

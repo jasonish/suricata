@@ -165,6 +165,23 @@ def transfer_profiles(root, force=True):
                         yield f"{group}-{selection}", options(reverse, inline, body, tcp, storage, force)
 
 
+def completion_profiles(root, force):
+    # The first file closes before the first decision. The next file is
+    # delivered either in one callback or across several packets.
+    for reverse in (False, True):
+        direction = "response" if reverse else "request"
+        messages = [exchange("first", sample(3000), reverse), exchange("second", sample(7000), reverse)]
+        for chunk in (3200, 14000):
+            write_messages(root / "test.pcap", messages, chunk)
+            for side, scope in ((direction, "tx"), (direction, "flow"), ("both", "flow")):
+                rule = f'alert http any any -> any any (filestore:{side},{scope}; sid:1;)\n'
+                (root / "test.rules").write_text(rule)
+                for body in (1024, 4096):
+                    for inline, mode in ((False, "ids"), (True, "ips")):
+                        label = f"http-closed-{direction}-{chunk}-{side}-{scope}-{body}-{mode}"
+                        yield label, options(reverse, inline, body, 0, 0, force)
+
+
 def multipart_profiles(root):
     prefix = "app-layer.protocols.http.libhtp.default-config.request-body-"
     for chunk in (512, 1600, 3200, 8192, 14000):
@@ -234,6 +251,8 @@ def profiles(root):
     (root / "test.yaml").write_text(WITH_BODIES)
     yield from transfer_profiles(root)
     yield from multipart_profiles(root)
+    for force in (False, True):
+        yield from completion_profiles(root, force)
     (root / "test.yaml").write_text(CONFIG)
     yield from transfer_profiles(root, force=False)
 

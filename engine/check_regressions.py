@@ -1318,6 +1318,20 @@ outputs:
                 yield (f"multipart-window-{kind}-{chunk}-{mode}", opts,
                        "tcp.stream_depth_reached", "http.memcap", "http.memuse")
 
+    # Preserve the original 4 KiB truncation and the alert on packet 19.
+    source = tests / "bug-6617"
+    shutil.copyfile(source / "suricata.yaml", root / "test.yaml")
+    shutil.copyfile(source / "test.rules", root / "test.rules")
+    shutil.copyfile(tests / "filestore-v2.1-forced" / "suricata-update-pdf.pcap", root / "test.pcap")
+    yield "bug-6617", ["-k", "none", "--init-errors-fatal"]
+    yield "bug-6617-inline", ["-k", "none", "--init-errors-fatal", "--simulate-ips"]
+
+    # A flow selection takes effect on later parser updates. A
+    # transaction selection already applies to a file on this packet.
+    (root / "test.yaml").write_text(http_depth.WITH_BODIES)
+    for label, opts in http_depth.completion_profiles(root, force=False):
+        yield label, opts, "tcp.stream_depth_reached", "http.memcap", "http.memuse"
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
