@@ -1,6 +1,6 @@
 """Compare analysis files in their original order, including rejected rules."""
 from datetime import datetime
-from itertools import chain, zip_longest
+from itertools import chain, product, zip_longest
 import json
 from pathlib import Path
 import subprocess
@@ -65,6 +65,42 @@ def inspection_matrix(matrix):
                               for sid, (proto, opt) in enumerate(tests, 1)))
 
 
+def registration_modes():
+    modes = ("yes", "no", "detection-only")
+    for http, doh in product(modes, repeat=2):
+        yield {"http2": f"enabled: {http}", "doh2": f"enabled: {doh}"}
+    for app in ("http", "tls", "imap", "ssh", "smtp", "snmp", "template"):
+        for mode in modes:
+            yield {app: f"enabled: {mode}"}
+    toggles = "http http2 doh2 tls imap smtp ssh snmp".split()
+    for mode in modes[1:]:
+        yield {app: f"enabled: {mode}" for app in toggles}
+    for mode, override in (("no", "yes"), ("yes", "no"), ("yes", "detection-only")):
+        yield {app: f"enabled: {mode}, " + ("udp" if app == "snmp" else "tcp") +
+                    f": {{enabled: {override}}}" for app in toggles}
+    yield {"tls": "ja3-fingerprints: no, ja4-fingerprints: no"}
+
+
+def registration(reference, native, root):
+    # Probe both sides of the optional registrations. Payload is fixed,
+    # transformed lists start after the last built-in keyword.
+    matrix = root / "registration.rules"
+    matrix.write_text('alert tcp any any -> any any (content:"packet"; sid:9;)\n' + "".join(
+        f'alert {proto} any any -> any any ({field}; {op}content:"example"; sid:{2*i+j+1};)\n'
+        for i, (proto, field) in enumerate((("dns", "dns.query"), ("ftp", "ftp.command"),
+                                            ("tcp", "file.data"), ("tcp", "file.name")))
+        for j, op in enumerate(("", "to_lowercase; "))))
+    for number, settings in enumerate(registration_modes(), 1):
+        work = root / f"registration-{number}"
+        work.mkdir()
+        protocols = "".join(f"    {app}: {{{opts}}}\n" for app, opts in settings.items())
+        (work / "config.yaml").write_text("%YAML 1.1\n---\nunix-command: {enabled: no}\n"
+                                          "app-layer:\n  protocols:\n" + protocols)
+        counts = compare(reference, native, work, matrix, "yes", "yes")
+        assert counts["rules.json"] == counts["patterns.json"] == 9, (work, counts)
+    return number
+
+
 def check(reference, native):
     root = Path(tempfile.mkdtemp(prefix="analysis-files.", dir="target")).resolve()
     print(root, flush=True)
@@ -81,7 +117,9 @@ def check(reference, native):
     for mode, fast in (("yes", "yes"), ("warnings-only", "no"), ("yes", "no"),
                        ("no", "yes"), ("no", "no")):
         compare(reference, native, root, mixed, mode, fast)
-    print(f"Matched {rules:,} ordered JSON reports, {patterns} pattern lists and seven analysis file sets")
+    profiles = registration(reference, native, root)
+    print(f"Matched {rules:,} ordered JSON reports, {patterns} pattern lists, "
+          f"seven analysis file sets and {profiles} parser configurations")
 
 
 if __name__ == "__main__":

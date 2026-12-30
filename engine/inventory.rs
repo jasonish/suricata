@@ -69,6 +69,41 @@ pub(crate) fn hook_index(name: &str, phase: &str) -> Option<(usize, usize)> {
     None
 }
 
+fn named_hooks(name: &str, dir: usize) -> &'static [&'static str] {
+    match name {
+        "tls" => &firewall::TLS[dir],
+        "ssh" => &firewall::SSH[dir],
+        "imap" => &firewall::IMAP[dir][..1],
+        "smtp" => &firewall::SMTP[dir][1..2],
+        "http1" => &firewall::HTTP[dir][1..5],
+        _ => &[],
+    }
+}
+
+// The reference allocates inspection lists for transaction hooks before
+// registering sticky buffers. Built-in protocols keep four generic hooks
+// even with detection disabled. Only additional progress states disappear.
+pub(crate) fn omitted_hook_lists(config: &BTreeMap<String, String>) -> usize {
+    let tcp = |name| registered(config, name).map_or(ParserMode::Parse, |modes| modes[1]);
+    let mut omitted = 0;
+    for name in ["http", "smtp", "imap", "tls", "ssh"] {
+        if tcp(name) == ParserMode::Parse { continue }
+        let app = if name == "http" { "http1" } else { name };
+        omitted += named_hooks(app, 0).len() + named_hooks(app, 1).len();
+    }
+    // HTTP/2 and DoH2 normally each have stream and global hooks. If
+    // sub-states are configured but the parser is off, neither sub-state
+    // has names. With the whole detector off both revert to generic hooks.
+    let global = firewall::H2_GLOBAL.iter().map(|side| side.len()).sum::<usize>();
+    let stream = firewall::H2_STREAM.iter().map(|side| side.len()).sum::<usize>();
+    omitted + match tcp("http2") {
+        ParserMode::Disabled => 2 * stream,
+        ParserMode::Detect => 2 * (global + stream),
+        ParserMode::Parse if tcp("doh2") != ParserMode::Parse => global + stream,
+        ParserMode::Parse => 0,
+    }
+}
+
 fn hooks(out: &mut impl Write, name: &str, parse: bool) -> io::Result<()> {
     if matches!(name, "http2" | "doh2") {
         if !parse { return Ok(()) }
@@ -82,15 +117,7 @@ fn hooks(out: &mut impl Write, name: &str, parse: bool) -> io::Result<()> {
     }
     for dir in 0..2 {
         let [start, end] = firewall::H2_GLOBAL[dir];
-        let fields: &[&str] = match name {
-            _ if !parse => &[],
-            "tls" => &firewall::TLS[dir],
-            "ssh" => &firewall::SSH[dir],
-            "imap" => &firewall::IMAP[dir][..1],
-            "smtp" => &firewall::SMTP[dir][1..2],
-            "http1" => &firewall::HTTP[dir][1..5],
-            _ => &[],
-        };
+        let fields = if parse { named_hooks(name, dir) } else { &[] };
         writeln!(out, "{name}:{start}")?;
         for field in fields { writeln!(out, "{name}:{field}")?; }
         writeln!(out, "{name}:{end}")?;

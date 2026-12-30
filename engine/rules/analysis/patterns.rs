@@ -13,6 +13,8 @@ const FIRST_TRANSFORM: usize = 470;
 pub(in crate::rules) struct Views {
     transformed: Vec<(String, Transforms)>,
     template: bool,
+    omitted_hooks: usize,
+    snmp_disabled: bool,
 }
 
 impl Views {
@@ -21,7 +23,13 @@ impl Views {
         // LDAP whenever its configuration node exists, even if disabled.
         let template = config.contains_key("app-layer.protocols.template") ||
             config.keys().any(|key| key.starts_with("app-layer.protocols.template."));
-        Self { template, ..Default::default() }
+        // SNMP uses a dynamic protocol ID. Without a detector neither
+        // its four generic hooks nor its five keyword lists are present.
+        let snmp_disabled = crate::inventory::registered(config, "snmp")
+            .is_ok_and(|modes| !modes[0].enabled());
+        let omitted_hooks = crate::inventory::omitted_hook_lists(config)
+            + 4 * usize::from(snmp_disabled);
+        Self { template, omitted_hooks, snmp_disabled, ..Default::default() }
     }
 
     pub(in crate::rules) fn id(&mut self, rule: &Rule, buffer: Buffer, transforms: &Transforms) -> (usize, String) {
@@ -36,7 +44,9 @@ impl Views {
             FIRST_TRANSFORM + self.transformed.len() - 1
         };
         let extra = self.template && id >= buffers::TEMPLATE && (name != "template.buffer" || !transforms.is_empty());
-        (buffers::list_id(id) + usize::from(extra), name)
+        let hooks = if id > 1 { self.omitted_hooks } else { 0 };
+        let snmp = if self.snmp_disabled && id >= FIRST_TRANSFORM { 5 } else { 0 };
+        (buffers::list_id(id) + usize::from(extra) - hooks - snmp, name)
     }
 
     pub(in crate::rules) fn register(&mut self, rule: &Rule) {
@@ -179,7 +189,7 @@ mod tests {
         let rule = Rule::parse(r#"alert http any any -> any any (http.method; content:"POST"; http.request_body; base64_decode:bytes 28; base64_data; content:"one"; content:"two"; pkt_data; content:"three"; fast_pattern; sid:1;)"#).unwrap();
         let mut patterns = Patterns::new(Views::default());
         let mut entries = Vec::new();
-        let row = super::super::describe_rule(&rule, Some(&mut entries));
+        let row = super::super::describe_rule(&rule, super::super::SubStates::ALL, Some(&mut entries));
         patterns.add(&rule, &row, entries);
         let report = patterns.report();
         let buffers = report["buffers"].as_array().unwrap();

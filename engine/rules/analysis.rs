@@ -162,7 +162,25 @@ fn add_engine(engines: &mut Vec<Value>, mut engine: Value, transforms: &super::T
     if engine["is_mpm"] == true { engines.insert(0, engine); } else { engines.push(engine); }
 }
 
-fn dns_engines(rule: &Rule, selected: Option<&Content>,
+// A disabled parser can still have inspection engines. Only a registered
+// HTTP/2 parser supplies the stream sub-state for the corresponding list.
+#[derive(Clone, Copy)]
+struct SubStates {
+    http2: bool,
+    doh2: bool,
+}
+
+impl SubStates {
+    const ALL: Self = Self { http2: true, doh2: true };
+
+    fn new(config: &Config) -> Self {
+        let active = |name| crate::inventory::registered(config, name)
+            .is_ok_and(|modes| modes[1] == crate::config::ParserMode::Parse);
+        Self { http2: active("http2"), doh2: active("doh2") }
+    }
+}
+
+fn dns_engines(rule: &Rule, selected: Option<&Content>, doh2: bool,
                lists: Vec<InspectionList<crate::dns_detect::Buffer>>) -> Vec<Value> {
     let mut engines = Vec::new();
     let kind = rule.header.dns.unwrap_or_default();
@@ -176,7 +194,7 @@ fn dns_engines(rule: &Rule, selected: Option<&Content>,
                 if !rule.group_direction(reverse) || field.direction().is_some_and(|d| d != reverse) { continue }
                 let mut engine = json!({"name":name,"direction":side,"is_mpm":mpm,
                     "app_proto":proto,"progress":progress,"matches":checks});
-                if proto == "doh2" { engine["sub_state"] = json!("stream"); }
+                if proto == "doh2" && doh2 { engine["sub_state"] = json!("stream"); }
                 add_engine(&mut engines, engine, transforms);
             }
         }
@@ -357,7 +375,7 @@ pub(super) fn anchored(rule: &Rule) -> bool {
 }
 
 pub(crate) fn rule_json(rule: &Rule) -> Value {
-    describe_rule(rule, None)
+    describe_rule(rule, SubStates::ALL, None)
 }
 
 // Compilation separates variable tests from writes and from ordinary
@@ -404,7 +422,8 @@ fn declaration_order(rule: &Rule, list: &mut Vec<Value>, post: bool) {
     list.extend(ordered.into_iter().map(|(_, item)| item));
 }
 
-fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Entry<'a>>>) -> Value {
+fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
+                     mut contents: Option<&mut Vec<patterns::Entry<'a>>>) -> Value {
     let proto = protocol(rule);
     let app = proto != "unknown" || rule.legacy_magic;
     let selected = selected_pattern(rule);
@@ -847,7 +866,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         let engines = if queries.is_empty() {
             tls_engines(rule, selected, tls)
         } else {
-            dns_engines(rule, selected, queries)
+            dns_engines(rule, selected, states.doh2, queries)
         };
         if !stub_notes.is_empty() { row["notes"] = json!(stub_notes.repeat(engines.len())); }
         row["engines"] = Value::Array(engines);
@@ -901,7 +920,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                     "is_mpm":mpm,"app_proto":"http","progress":progress,"matches":checks});
                 if version == 2 {
                     engine["app_proto"] = json!("http2");
-                    engine["sub_state"] = json!("stream");
+                    if states.http2 { engine["sub_state"] = json!("stream"); }
                     engine["progress"] = json!(h2_progress);
                 }
                 if !ops.is_empty() { engine["transforms"] = json!(ops); }
@@ -967,7 +986,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                             bound.is_some_and(|dir| dir != reverse) { continue }
                     let mut engine = json!({"name":name,"direction":side,"is_mpm":mpm,
                         "app_proto":app,"progress":progress,"matches":checks});
-                    if app == "http2" { engine["sub_state"] = json!("stream"); }
+                    if app == "http2" && states.http2 { engine["sub_state"] = json!("stream"); }
                     let ops: Vec<_> = transforms.names().map(|n| json!({"name":n})).collect();
                     if !ops.is_empty() { engine["transforms"] = Value::Array(ops); }
                     if let Some(index) = position {
@@ -1156,6 +1175,7 @@ pub(crate) struct Files {
     pub(super) names: Names,
     listings: std::sync::Mutex<Listings>,
     warnings_only: bool,
+    states: SubStates,
 }
 
 struct Listings {
@@ -1185,7 +1205,7 @@ impl Files {
         let listings = std::sync::Mutex::new(Listings {
             fast, rules, sizes: Vec::new(), views: Views::new(config),
         });
-        Ok(Self { names: Names::new(rules_enabled), listings, warnings_only })
+        Ok(Self { names: Names::new(rules_enabled), listings, warnings_only, states: SubStates::new(config) })
     }
 
     // Listings preserve source order and every accepted revision. The
@@ -1199,7 +1219,7 @@ impl Files {
         }
         if listings.rules.is_some() { listings.views.register(rule); }
         if let Some(out) = &mut listings.rules {
-            text::write(rule, &rule_json(rule), config, self.warnings_only, out)?;
+            text::write(rule, &describe_rule(rule, self.states, None), config, self.warnings_only, out)?;
         }
         Ok(())
     }
@@ -1265,7 +1285,7 @@ pub(crate) fn write(files: Files, rules: &[Rule], config: &Config, firewall: Opt
         let writers = flowbit_sources(rules);
         for rule in rules {
             let mut entries = Vec::new();
-            let mut row = describe_rule(rule, Some(&mut entries));
+            let mut row = describe_rule(rule, files.states, Some(&mut entries));
             add_dependencies(rule, &mut row, &writers);
             patterns.add(rule, &row, entries);
             writeln!(json, "{row}")?;
