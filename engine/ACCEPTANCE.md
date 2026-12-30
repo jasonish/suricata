@@ -10078,3 +10078,20 @@ Clippy passed. The independent checks matched 408 pickup cases with
 103,773 alerts, 588 stream logger pairs, transaction and shutdown
 counters across 34 captures and 2,112 shutdown comparisons. See
 target/at92-*.log.
+
+### Clean release checks at 6cfcf36406 · 2026-12-30
+
+The clean release build and embedded examples passed, including tenant
+rollback and plugin worker failure handling. See target/clean4088.log,
+target/release4088.log and target/embed4088.log. In the isolated
+service swap, C, Rust and C each delivered 24 packets and 16 alerts.
+The packet guest verified both builds on AF_PACKET, AF_XDP and NFQUEUE.
+No physical interface or production service was used.
+
+Rust passed 3,375 stock cases with 96 skips, of which 11 were extra
+LIBNET feature checks. The 55 reviewed cases passed on C and Rust
+with default and single threading. The projected stock comparison
+retained 38 differences after comparison with 12 or 24 complete C
+runs per case. The extra C alert on TLS policy 314 did not recur in
+the full transaction rerun. See target/hr88-transaction_hooks.log,
+target/stock4088rust.log and the evidence in COMPATIBILITY.md.

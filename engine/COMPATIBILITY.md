@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `8d98a61ecf` (v4072) builds without the retired C engine,
+The clean distribution at `6cfcf36406` (v4088) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
 `suricatasc` and `libsuricata-config`. All 5,341 tests ran, including
 4,546 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 198,279 Rust lines, 241 C and header lines and
+The source audit counted 198,446 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean4072.log`, `target/release4072.log` and `target/embed4072.log`
+See `target/clean4088.log`, `target/release4088.log` and `target/embed4088.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -281,6 +281,7 @@ done
 | 3b1b0fe7ee | v4037 | 1,263,910 | 172 | 62 | 22 | 40 |
 | dfb72c04a2 | v4058 | 1,263,908 | 155 | 55 | 17 | 38 |
 | 8d98a61ecf | v4072 | 1,263,906 | 156 | 59 | 19 | 40 |
+| 6cfcf36406 | v4088 | 1,263,907 | 153 | 55 | 17 | 38 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -662,6 +663,26 @@ The 55 previously reviewed cases each have 24 samples in this comparison.
 See target/changes4072.json, target/historicalLoss4072.json and
 target/repeat4072*.log. The installed C to Rust to C service swap
 and guest capture checks passed in target/vm4072-{unit,capture}.log.
+
+At 6cfcf36406, 3,375 stock SV tests passed and 96 skipped. The
+3,375 shared passes contained 1,263,907 Rust records and 1,263,910 C
+records excluding stats. Of the 55 projected differences, 17 matched
+an entire C repeat. Keep the other 38 open. Of these, 25 differed
+on flow end reason. In 2,400 final counter pairs, 2,243 differed across
+34 fields. See target/varstock4088.json, target/statsstock4088.json
+and target/pooled4088.json.
+
+Six cases gained a projected match against 8d98a61ecf. Two lost one,
+both on SMB. Of 12 fresh C runs, smb2-07 matched none and smb2-07-frames
+matched one. The broader archive includes 23 matches in 276 C runs and
+17 in 96, respectively. All 12 fresh runs matched the application
+counters. The changed sip-content-length application counters matched
+19 of 24 C runs. See target/changes4088.json and
+target/historicalLoss4088.json. The independent transaction hook
+comparison passed 324 TLS and 363 LDAP profiles including ldap-starttls.
+An earlier pass on that policy had a different C alert count. See
+target/hr88-transaction_hooks.log and the notes in ACCEPTANCE.md.
+The packet and service swap guests passed in target/vm4088-{unit,capture}.log.
 
 ## Installed binary swap
 
