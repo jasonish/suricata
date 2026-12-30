@@ -288,7 +288,15 @@ pub(crate) struct Side {
     multiple: Option<&'static str>,
     frames: Vec<FrameFields>,
     events: Events,
-    alerted: BTreeSet<(u32, u32)>,
+    inspections: BTreeMap<(u32, u32), Inspection>,
+}
+
+// A payload condition can match before a DATA file has enough bytes
+// to inspect. Keep the result on its originating stream and side.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Inspection {
+    Payload,
+    Done,
 }
 
 fn valid_range(input: &[u8]) -> bool {
@@ -302,6 +310,10 @@ fn valid_range(input: &[u8]) -> bool {
 }
 
 impl Side {
+    pub(crate) fn pending_payload(&self, rule: &Rule) -> bool {
+        self.inspections.get(&(rule.gid, rule.sid)) == Some(&Inspection::Payload)
+    }
+
     pub(crate) fn has_headers(&self) -> bool {
         // A split block already has a HEADERS frame while its fields
         // are still waiting for the final CONTINUATION.
@@ -1129,34 +1141,46 @@ impl State {
                     if !hook && empty && !(can_start && rule.h2_started()) &&
                             (tx.sides[1 - dir].events.is_empty() || !rule.h2_event()) { continue }
                     if delivery.is_none() && !self.flushed[dir] && rule.h2_complete() { continue }
+                    let key = (rule.gid, rule.sid);
                     if rule.header.paired && (tx.sides[1 - dir].progress == 0 ||
-                        tx.sides[1 - dir].alerted.contains(&(rule.gid, rule.sid))) { continue }
+                        tx.sides[1 - dir].inspections.get(&key) == Some(&Inspection::Done)) { continue }
                     if rule.protocol_only() ||
                             !rule.http_candidate(rules.rules, flow.ports[1], dir == 1, 2) ||
-                            tx.sides[dir].alerted.contains(&(rule.gid, rule.sid)) { continue }
+                            tx.sides[dir].inspections.get(&key) == Some(&Inspection::Done) { continue }
                     // A later stream can change a variable on this flow or
                     // host. A completed side does not retry its failed
                     // state predicates on the next ACK or at EOF.
-                    if tx.complete() && rule.payload_prefilter() {
-                        tx.sides[dir].alerted.insert((rule.gid, rule.sid));
-                    }
+                    let final_attempt = tx.complete() && rule.payload_prefilter();
+                    let file_payload = rule.transaction_payload() && rule.file_selector() && tx.stream != 0;
                     let matched = rule.matches_h2(flow, tx, dir, self.doh2);
                     if !matched || !rule.application_hosts(flow, dir == 1) {
-                        if (rule.negated_payload() && tx.sides[dir].progress >= 2) ||
+                        if file_payload && !matched && !final_attempt {
+                            let side = &tx.sides[dir];
+                            let waiting = if rule.file_data() { !side.body_ready() }
+                                else { side.progress < 3 && side.length < 512 };
+                            if waiting && (rule.payload_prefilter() || side.length > 0) &&
+                                    rule.transaction_data_matches(flow, dir) {
+                                tx.sides[dir].inspections.insert(key, Inspection::Payload);
+                            }
+                            continue
+                        }
+                        if final_attempt || (rule.negated_payload() && tx.sides[dir].progress >= 2) ||
                                 (tx.complete() && rule.h2_event()) ||
                                 (tx.sides[dir].progress >= 3 && (matched || !rule.matches_variables(flow))) ||
                                 (hook && !rule.header.doh2 && rule.missed_bit_hook(tx.sides[dir].progress)) {
-                            tx.sides[dir].alerted.insert((rule.gid, rule.sid));
+                            tx.sides[dir].inspections.insert(key, Inspection::Done);
                         }
                         continue
                     }
                     // Do not invoke the same Lua hook again on every ACK
                     // after the transaction reached its inspection phase.
                     let progress = tx.sides[dir].progress;
-                    if !rule.payload_prefilter() && (!rule.negated_payload() || progress >= 2) &&
+                    let completed_file = file_payload && (progress >= 3 || tx.sides[dir].pending_payload(rule));
+                    if final_attempt || completed_file ||
+                            !rule.payload_prefilter() && (!rule.negated_payload() || !file_payload && progress >= 2) &&
                             (!hook || !rule.tx_required.is_empty() || tx.complete() ||
                             (!rule.header.doh2 && rule.hook() != Some(progress))) {
-                        tx.sides[dir].alerted.insert((rule.gid, rule.sid));
+                        tx.sides[dir].inspections.insert(key, Inspection::Done);
                     }
                     // A packet pass suppresses the lower-ranked result
                     // without deferring this match to the next packet.

@@ -5,7 +5,7 @@ import shutil
 import sys
 import tempfile
 
-from check_file_metadata import inputs, large_h1, protocol_for
+from check_file_metadata import inputs, large_h1, protocol_for, step_h2
 from check_transaction_logging import CONFIG
 from transaction_replay import compare_order, ordered, replay
 
@@ -53,14 +53,10 @@ def signatures(proto, kind):
 def profiles(name, proto):
     if proto == "smb":
         yield from (basic, mixed, wire, windows)
-    elif proto in ("nfs", "ftp-data", "http1"):
+    elif proto in ("nfs", "ftp-data", "http1", "http2"):
         yield basic
         if not name.startswith("range-"):
             yield from (mixed, wire)
-    elif proto == "http2":
-        yield basic
-        if not name.startswith("range-"):
-            yield mixed
 
 
 def cases(root):
@@ -86,6 +82,20 @@ def cases(root):
                 large_h1(path, upload, chunk=chunk, separate=separate, blocks=53)
                 yield label + "-passive", path, options
                 yield label + "-inline", path, [*options, "--simulate-ips"]
+
+    (root / "test.rules").write_text(signatures("http2", wire))
+    for size in (256, 512, 32768, 38400, 65536):
+        # Vary the DATA frame size independently of the total size.
+        chunks = (256, 512, 1448, 4096, 5000, 8192, 16384) if size == 38400 else (512, 8192)
+        for chunk in chunks:
+            for upload in (True, False):
+                side = "request" if upload else "response"
+                for separate in (True, False):
+                    label = f"h2-stream-{side}-{size}-{chunk}-{'split' if separate else 'together'}"
+                    path = root / f"{label}.pcap"
+                    step_h2(path, upload, chunk, separate, size)
+                    yield label + "-passive", path, options
+                    yield label + "-inline", path, [*options, "--simulate-ips"]
 
 
 def files(records):

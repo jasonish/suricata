@@ -5069,7 +5069,8 @@ impl Rule {
             self.app_phase.is_some_and(|phase| side.progress < phase) ||
             !self.tx_required.iter().all(|key| tx.bits.contains(key)) ||
             !self.matches_variables(flow) || !self.header.after_transport(flow, !self.header.paired && dir == 1) { return false }
-        if !self.transaction_data_matches(flow, dir) { return false }
+        if !side.pending_payload(self) &&
+                !self.transaction_data_matches(flow, dir) { return false }
         if self.frame.is_some() && flow.http2.as_ref().is_some_and(|h2| !h2.matches_frame(self, dir, tx.id)) {
             return false
         }
@@ -5078,7 +5079,8 @@ impl Rule {
         }
         let inspect = |object: Option<&[u8]>| self.conditions.iter().all(|c| match c {
             Condition::Content(Content { buffer: Buffer::Payload, .. }) => self.transaction_payload(),
-            Condition::Content(Content { buffer: Buffer::Http(_), .. }) | Condition::BufferSize(..)
+            Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::FileMagic, .. }) |
+            Condition::BufferSize(..)
                 if self.payload_prefilter() && tx.stream == 0 && tx.origin == dir => true,
             Condition::Content(Content { buffer: Buffer::Http(crate::http::Buffer::Frame(_)), .. }) |
             Condition::BufferSize(crate::http::Buffer::Frame(_), ..) => true,

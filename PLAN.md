@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP/2 file and stream conditions
+
+- Keep a pending payload match with the HTTP/2 stream and direction.
+  A rule can finish with a later DATA frame. END_STREAM retires the
+  result even when the other side has not sent its final frame.
+- v3935 passed all 1,887 frozen outcomes and 384 file pairs. Against
+  v3932 it retained 1,787 and gained 100. Seven focused SV groups
+  passed 664 tests. Continue checking which range objects and SMTP
+  attachments have actually had a type lookup.
+
 ### 2026-12-30 · Stream matches before HTTP and FTP file inspection
 
 - Keep early HTTP/1 payload matches with their transaction and

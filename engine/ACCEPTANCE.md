@@ -9323,3 +9323,22 @@ distinct even when a protocol combines several events internally.
   had one. The identical settings and pinned builds matched in all
   36 repeats (`target/repeat3920-tls.log`). Keep the original failure
   and require complete comparisons including shutdown alerts.
+
+### HTTP/2 file and stream conditions · 2026-12-30
+
+- v3935 paired 384 file buffer replays with 9,733 alerts and 776
+  file records. The new 128 outcomes cover HTTP/2 request and response
+  DATA with combined or separate headers and with explicit or generic
+  TCP selectors. A pending positive stream match now survives until
+  file inspection. A final inline ACK cannot repeat an upload alert.
+- The 1,887 fixed cases retained 1,787 matches and gained 100
+  (`target/rg23check3935.log`). None of the 1,759 existing reference
+  outcomes changed. All 5,332 Cargo tests, Clippy, the 110 HTTP/2
+  field replays, the HTTP/2 memory limits and the seven focused SV
+  groups passed (`target/h2c3935-http_fields.log`,
+  `target/h2d3935-http2_limits.log`, `target/sv3935-*.log`).
+- The extended v3932 checks also passed 1,972 HTTP depth profiles,
+  268 selection pairs, 353 metadata pairs, 192 FTP negotiation
+  cases and 1,430 FTP memory and line limit cases in
+  `target/depth3932-*.log`. The full paired comparison at cde4a10a23
+  completed successfully in `target/paired3892.log`.

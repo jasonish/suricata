@@ -90,6 +90,31 @@ def upload_h2(path):
         write_stream(out, 0, 80, stream)
 
 
+def step_h2(path, upload, chunk, separate, size):
+    preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    headers = (b"\x83" if upload else b"\x82") + b"\x86\x84\x01\x0bexample.org"
+    frames = [(0, 2, b""), (1, 18, b""), (0, 16, b""),
+              (0, 24, preface + frame(4)), (1, 24, frame(4) + frame(4, 1)),
+              (0, 24, frame(4, 1) + frame(1, 4 if upload else 5, 1, headers))]
+    if not upload:
+        frames.append((1, 24, frame(1, 4, 1, b"\x88")))
+    direction = int(not upload)
+    if separate:
+        frames.append((1 - direction, 16, b""))
+    data = (bytes(range(256)) * ((size + 255) // 256))[:size]
+    for i in range(0, len(data), chunk):
+        body = frame(0, int(i + chunk >= len(data)), 1, data[i:i + chunk])
+        if i == 0 and not separate:
+            body = frames.pop()[2] + body
+        frames.extend([(direction, 24, body), (1 - direction, 16, b"")])
+    if upload:
+        frames.extend([(1, 24, frame(1, 5, 1, b"\x88")), (0, 16, b"")])
+    frames.extend([(1, 17, b""), (0, 17, b""), (1, 16, b"")])
+    with path.open("xb") as out:
+        out.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 101))
+        write_stream(out, 0, 80, frames)
+
+
 def inputs(root):
     for name in ("upload", "download"):
         path = root / f"{name}.pcap"
